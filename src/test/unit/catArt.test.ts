@@ -233,6 +233,137 @@ describe('catArt sprite data', () => {
   });
 });
 
+describe('catArt sleeping cat', () => {
+  // Only the painted rows are listed; every other row is empty. Rows 19..29 are the loaf, rows 3..18 the Z's.
+  const EXPECTED: Record<string, Record<number, string>> = {
+    sleep0: {
+      13: '........................ooo.....',
+      14: '.......................ozzzo....',
+      15: '........................oozo....',
+      16: '........................ozo.....',
+      17: '.......................ozoo.....',
+      18: '.......................ozzzo....',
+      19: '................o.....o.ooo.....',
+      20: '..........ooooooeo...oeo........',
+      21: '........oobbbboepeoooepeo.......',
+      22: '.......obbmbbmoxxbbmbbyyo.......',
+      23: '......obbbmxxmoxxbbgbbyyo.......',
+      24: '.....obbbbxxbbobbbgggbbbo.......',
+      25: '.....obbbbbbbboboogggoobo.......',
+      26: '.....obbbbbbbbobbllpllbbo.......',
+      27: '......obbbbbbbbobboolooo........',
+      28: '.......oddddddddooffoffo........',
+      29: '........oooooooooooo.oo.........'
+    },
+    sleep1: {
+      5: '....................ooo.........',
+      6: '...................ozzzo........',
+      7: '....................oozo........',
+      8: '....................ozo.........',
+      9: '...................ozoo.........',
+      10: '...................ozzzo........',
+      11: '....................ooo.........',
+      12: '........................ooo.....',
+      13: '.......................ozzzo....',
+      14: '........................oozo....',
+      15: '........................ozo.....',
+      16: '.......................ozoo.....',
+      17: '.......................ozzzo....',
+      18: '........................ooo.....',
+      19: '................o.....o.........',
+      20: '...............oeo...oeo........',
+      21: '........oooooooepeoooepeo.......',
+      22: '.......obbmbbmoxxbbmbbyyo.......',
+      23: '......obbbmxxmoxxbbgbbyyo.......',
+      24: '.....obbbbxxbbobbbgggbbbo.......',
+      25: '.....obbbbbbbboboogggoobo.......',
+      26: '.....obbbbbbbbobbllpllbbo.......',
+      27: '......obbbbbbbbobboolooo........',
+      28: '.......oddddddddooffoffo........',
+      29: '........oooooooooooo.oo.........'
+    },
+    sleep2: {
+      3: '.....................oooo.......',
+      4: '....................ozzzzo......',
+      5: '.....................ooozo......',
+      6: '......................ozo.......',
+      7: '.....................ozoo.......',
+      8: '....................ozzzzo......',
+      9: '.....................oooo.......',
+      10: '.........................ooo....',
+      11: '........................ozzzo...',
+      12: '.........................oozo...',
+      13: '.........................ozo....',
+      14: '........................ozoo....',
+      15: '........................ozzzo...',
+      16: '.........................ooo....',
+      19: '................o.....o.........',
+      20: '..........ooooooeo...oeo........',
+      21: '........oobbbboepeoooepeo.......',
+      22: '.......obbmbbmoxxbbmbbyyo.......',
+      23: '......obbbmxxmoxxbbgbbyyo.......',
+      24: '.....obbbbxxbbobbbgggbbbo.......',
+      25: '.....obbbbbbbboboogggoobo.......',
+      26: '.....obbbbbbbbobbllpllbbo.......',
+      27: '......obbbbbbbbobboolooo........',
+      28: '.......oddddddddooffoffo........',
+      29: '........oooooooooooo.oo.........'
+    }
+  };
+
+  function expectedGrid(name: string): string[] {
+    const rows = EXPECTED[name];
+    return Array.from({ length: FRAME_SIZE }, (_, y) => rows[y] ?? '.'.repeat(FRAME_SIZE));
+  }
+
+  it('draws a loaf: the frames are exactly the approved pixel grids', () => {
+    for (const name of Object.keys(EXPECTED)) {
+      assert.deepStrictEqual(frameGrid(name), expectedGrid(name), name);
+    }
+  });
+
+  it('keeps the animation name, frame order and 2 fps the scene relies on', () => {
+    assert.deepStrictEqual(ANIMATIONS.sleep.frames, ['sleep0', 'sleep0', 'sleep1', 'sleep1', 'sleep2', 'sleep2']);
+    assert.strictEqual(ANIMATIONS.sleep.fps, 2);
+  });
+
+  it('has no tail on show: nothing is drawn in tail colours, so no bar lies under the body', () => {
+    for (const name of Object.keys(EXPECTED)) {
+      const px = painted(frameGrid(name));
+      assert.ok(!px.some((p) => p[2] === 't' || p[2] === 'u'), `${name} has no tail pixels`);
+      // Only the two tiny paw tips (2 pixels each) show under the chin.
+      assert.strictEqual(px.filter((p) => p[2] === 'f').length, 4, `${name} has two paw tips of 2 pixels`);
+    }
+  });
+
+  it('sleeps with its eyes shut in the outline colour, for every coat', () => {
+    for (const name of Object.keys(EXPECTED)) {
+      const px = painted(frameGrid(name));
+      assert.ok(!px.some((p) => p[2] === 'k'), `${name} has no open-eye pixels`);
+    }
+  });
+
+  it('breathes: the back loses its top row while the belly stays on the floor and the head stays put', () => {
+    const rows = (name: string, from: number, to: number): string[] => frameGrid(name).slice(from, to);
+    const top = (name: string): number => painted(frameGrid(name)).filter((p) => p[2] === 'b' && p[0] < 14).reduce((m, p) => Math.min(m, p[1]), 99);
+    assert.strictEqual(top('sleep1'), top('sleep0') + 1);
+    assert.deepStrictEqual(rows('sleep1', 25, 30), rows('sleep0', 25, 30), 'the belly and paws do not move');
+    assert.deepStrictEqual(rows('sleep1', 22, 25).map((r) => r.slice(15)), rows('sleep0', 22, 25).map((r) => r.slice(15)), 'the head does not move');
+  });
+
+  it('is the same loaf for every coat: only the colours change', () => {
+    for (const name of Object.keys(EXPECTED)) {
+      const grid = frameGrid(name).join('');
+      for (const coat of COATS) {
+        const { data } = frameRgba(coat.id, name);
+        let painted = 0;
+        for (let i = 3; i < data.length; i += 4) if (data[i] === 255) painted++;
+        assert.strictEqual(painted, [...grid].filter((ch) => ch !== '.').length, `${name} on ${coat.id}`);
+      }
+    }
+  });
+});
+
 describe('catArt fight sprites (hiss and fight cloud)', () => {
   const chars = (name: string): Set<string> => new Set(painted(frameGrid(name)).map((p) => p[2]));
 

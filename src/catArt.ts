@@ -171,13 +171,10 @@ const HEAD: Grid = [
   '.bblllbb.'
 ];
 
-function headVariant(kind: 'open' | 'blink' | 'sleep' | 'happy'): Grid {
+function headVariant(kind: 'open' | 'blink' | 'happy'): Grid {
   const g = [...HEAD];
   if (kind === 'blink') {
     g[4] = 'bbbgggbbb';
-  } else if (kind === 'sleep') {
-    g[4] = 'bbbgggbbb';
-    g[5] = 'bkkgggkkb';
   } else if (kind === 'happy') {
     g[7] = '.bbpppbb.';
   }
@@ -523,24 +520,39 @@ const LIE_TAIL_B: Grid = ['tuumuuu', '.......'];
 const Z_SMALL: Grid = ['zzz', '..z', '.z.', 'z..', 'zzz'];
 const Z_BIG: Grid = ['zzzz', '...z', '..z.', '.z..', 'zzzz'];
 
+/** A bread loaf: no limb and no tail on show, only the rump, back and belly. */
 const SLEEP_BODY: Grid = [
   '....bbbbbbbb....',
   '..bbmbbmbbmbbb..',
   '.bbbmxxmyymbbbb.',
   'bbbbxxbbyybbbbbb',
   'bbbbbbbbbbbbbbbb',
+  'bbbbbbbbbbbbbbbb',
   '.bbbbbbbbbbbbbb.',
   '..dddddddddddd..'
 ];
 
+/** The head with its eyes shut in the outline colour, so no coat sleeps with bright slits. */
+const SLEEP_HEAD: Grid = [
+  '.e.....e.',
+  'epe...epe',
+  'xxbbmbbyy',
+  'xxbbgbbyy',
+  'bbbgggbbb',
+  'boogggoob',
+  'bbllpllbb',
+  '.bblllbb.'
+];
+
 function sleepFrame(phase: number): string[] {
-  const tx = 7;
+  const tx = 6;
   const breath = phase % 2;
   const layers: Layer[] = [
-    // The body breathes by losing its top row; the bottom stays on the floor.
+    // The body breathes by losing its top row; the bottom stays on the floor and the head stays put.
     { g: breath ? SLEEP_BODY.slice(1) : SLEEP_BODY, x: tx, y: 21 + breath },
-    { g: ['tuuuuuuu'], x: tx + 2, y: 28, ink: true },
-    { g: headVariant('sleep'), x: tx + 9, y: 20 + breath, ink: true }
+    { g: SLEEP_HEAD, x: tx + 9, y: 20, ink: true },
+    // Tiny paw tips peek out under the chin.
+    { g: ['ff.ff'], x: tx + 12, y: 28, ink: true }
   ];
   if (phase === 0) layers.push({ g: Z_SMALL, x: 24, y: 14 });
   else if (phase === 1) layers.push({ g: Z_SMALL, x: 24, y: 13 }, { g: Z_SMALL, x: 20, y: 6 });
