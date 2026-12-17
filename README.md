@@ -47,6 +47,12 @@ Command: **Meowter: Set Break Interval**.
 - Very long lines can make the cats' area narrower than the editor (not with word wrap on).
 - When you scroll fast, the cats can vanish for a moment until they catch up with the new lines.
 
+## Feedback and contributing
+
+Found a bug, or have an idea for a new cat? [Open an issue](https://github.com/Venkateshkamat/meowter/issues/new) and I will look into it. For bugs, please include your editor (VS Code or Cursor), its version and your operating system.
+
+Want to fix or add something yourself? [Pull requests](https://github.com/Venkateshkamat/meowter/pulls) are welcome. Run `npm run compile` and `npm run test:unit` before you open one.
+
 ## Development
 
 ```sh
