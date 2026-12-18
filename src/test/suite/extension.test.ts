@@ -6,6 +6,7 @@ import type { MeowterTestApi } from '../../extension';
 import type { Notifier } from '../../notice';
 import { coatVars } from '../../catArt';
 import { assignStyles, enabledStyles, STYLE_NAMES } from '../../catStyles';
+import { hopOutSteps, stepsDurationMs } from '../../gutterCatLayout';
 import { computeLineHeight, overlayWidthPx } from '../../overlayLayout';
 import { EXTENSION_MODE_TEST } from '../../testApi';
 
@@ -1522,6 +1523,602 @@ suite('Meowter extension', () => {
         const cfg = vscode.workspace.getConfiguration('editor');
         const lh = computeLineHeight(cfg.get<number>('fontSize', 14), cfg.get<number>('lineHeight', 0), process.platform === 'darwin');
         assert.strictEqual(cat.lineH, lh, 'the line is as tall as without the cat');
+      });
+    });
+  });
+
+  suite('gutter cat', () => {
+    /** Turns the gutter cat on (with a coat) for one test and restores the defaults afterwards. */
+    async function withGutterCat(coat: string | undefined, body: () => Promise<void>): Promise<void> {
+      const cfg = vscode.workspace.getConfiguration('meowter');
+      await cfg.update('gutterCat', true, vscode.ConfigurationTarget.Global);
+      await cfg.update('companionCoat', coat, vscode.ConfigurationTarget.Global);
+      try {
+        await body();
+      } finally {
+        await cfg.update('gutterCat', undefined, vscode.ConfigurationTarget.Global);
+        await cfg.update('companionCoat', undefined, vscode.ConfigurationTarget.Global);
+        vscode.debug.removeBreakpoints(vscode.debug.breakpoints);
+      }
+    }
+
+    /** Opens a file scrolled to its top (an editor remembers how far a file of the same name was scrolled). */
+    async function openAtTop(name: string, lineCount: number, viewColumn: vscode.ViewColumn = vscode.ViewColumn.One): Promise<vscode.TextEditor> {
+      const editor = await openCode(name, lineCount, viewColumn);
+      editor.revealRange(new vscode.Range(0, 0, 0, 0), vscode.TextEditorRevealType.AtTop);
+      await waitFor(() => editor.visibleRanges.some((r) => r.start.line === 0), `${name} scrolled to its top`);
+      return editor;
+    }
+
+    const cat = (): ReturnType<MeowterTestApi['getGutterCatState']> => api.getGutterCatState();
+    const still = (svg: string | undefined): boolean => svg !== undefined && !/@keyframes|<animate/.test(svg);
+    const atRest = (): boolean => cat().visible && cat().phase === 'rest' && still(cat().svg);
+    const settled = (): boolean => atRest() && cat().timers === 1;
+        const inView = (editor: vscode.TextEditor, line: number): boolean => editor.visibleRanges.some((r) => r.start.line <= line && line <= r.end.line);
+
+    /** Evaluates `expression` in the editor window over the DevTools endpoint (undefined when that is not available). */
+    async function inWindow(expression: string): Promise<string | undefined> {
+      const port = process.env.MEOWTER_CDP_PORT;
+      const WS = (globalThis as unknown as { WebSocket?: new (url: string) => any }).WebSocket;
+      if (!port || !WS) {
+        return undefined;
+      }
+      const targets = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()) as Array<{ type: string; url: string; webSocketDebuggerUrl: string }>;
+      const target = targets.find((t) => t.type === 'page' && /workbench/.test(t.url));
+      if (!target) {
+        return undefined;
+      }
+      return new Promise<string | undefined>((resolve) => {
+        const ws = new WS(target.webSocketDebuggerUrl);
+        const timer = setTimeout(() => {
+          ws.close();
+          resolve(undefined);
+        }, 5000);
+        ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }));
+        ws.onmessage = (m: { data: string }) => {
+          clearTimeout(timer);
+          ws.close();
+          try {
+            resolve(JSON.parse(m.data).result?.result?.value);
+          } catch {
+            resolve(undefined);
+          }
+        };
+        ws.onerror = () => {
+          clearTimeout(timer);
+          resolve(undefined);
+        };
+      });
+    }
+
+    const CATS_IN_DOM = `[...document.querySelectorAll('.monaco-editor .cgmr[class*="ced-"]')].filter((e) => /svg/.test(getComputedStyle(e).backgroundImage))`;
+
+    /** The gutter cats in the DOM: where they are relative to the line numbers and the margin. */
+    async function measureGutter(): Promise<Array<{ x: number; y: number; w: number; h: number; size: string; marginX: number; marginW: number; numberX: number; lineH: number }> | undefined> {
+      const out = await inWindow(`JSON.stringify(${CATS_IN_DOM}.map((e) => {
+        const r = e.getBoundingClientRect(); const ed = e.closest('.monaco-editor'); const m = ed.querySelector('.glyph-margin').getBoundingClientRect();
+        const nums = [...ed.querySelectorAll('.line-numbers')].map((n) => n.getBoundingClientRect()).filter((n) => n.y <= r.y + 1 && n.y + n.height > r.y + 1);
+        const line = ed.querySelector('.view-line').getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height, size: getComputedStyle(e).backgroundSize, marginX: m.x, marginW: m.width,
+          numberX: nums.length ? nums[0].x : -1, lineH: line.height };
+      }))`);
+      return out === undefined ? undefined : JSON.parse(out);
+    }
+
+    /** Watches the cats in the DOM once per animation frame; returns how many there were and where, per frame. */
+    async function sampleGutterFrames(action: () => Promise<void>): Promise<Array<{ n: number; ys: number[] }> | undefined> {
+      if ((await inWindow('1')) === undefined) {
+        return undefined;
+      }
+      await inWindow(`window.__gc = []; window.__gcRun = true;
+        (function loop() { const cs = ${CATS_IN_DOM}.map((e) => Math.round(e.getBoundingClientRect().y));
+          window.__gc.push({ n: cs.length, ys: cs }); if (window.__gcRun) requestAnimationFrame(loop); })(); true`);
+      await new Promise((r) => setTimeout(r, 150));
+      await action();
+      await inWindow('window.__gcRun = false; true');
+      await new Promise((r) => setTimeout(r, 100));
+      return JSON.parse((await inWindow('JSON.stringify(window.__gc)')) ?? '[]');
+    }
+
+    test('is off by default: no cat, no decoration, no timer', async () => {
+      const cfg = vscode.workspace.getConfiguration('meowter');
+      assert.strictEqual(cfg.inspect('gutterCat')?.defaultValue, false);
+      assert.strictEqual(cfg.get('gutterCat'), false);
+      await openAtTop('meowter-test-a.ts', 60);
+      await new Promise((r) => setTimeout(r, 500));
+      const state = cat();
+      assert.strictEqual(state.enabled, false);
+      assert.strictEqual(state.visible, false);
+      assert.strictEqual(state.phase, 'stopped');
+      assert.strictEqual(state.svg, undefined);
+      assert.strictEqual(state.typesCreated - state.typesDisposed, 0, 'no decoration type is alive');
+      assert.strictEqual(state.timers, 0);
+      assert.strictEqual(api.playGutterCatBurst('blink'), false, 'nothing plays while it is off');
+    });
+
+    test('enabling it shows one cat in the active editor, resting as a still picture, with no reload', async () => {
+      const editor = await openAtTop('meowter-test-a.ts', 60);
+      await withGutterCat(undefined, async () => {
+        await waitFor(atRest, 'the cat is shown');
+        const state = cat();
+        assert.strictEqual(state.enabled, true);
+        assert.strictEqual(state.uri, editor.document.uri.toString());
+        assert.ok(state.line !== undefined && inView(editor, state.line), `on a visible line (${state.line})`);
+        assert.strictEqual(state.pose, 'sit');
+        assert.strictEqual(state.coat, 'orange');
+        assert.ok(still(state.svg), 'a still picture: nothing animates while it rests');
+        assert.strictEqual(state.timers, 1, 'one timer (the end of the rest) and nothing else running');
+        assert.strictEqual(state.typesCreated - state.typesDisposed, 1, 'one decoration type');
+      });
+    });
+
+    test('in the real editor the cat is one icon in the margin, left of its line number, as tall as the line (real DOM)', async function () {
+      requireFocusedWindow(this);
+      const editor = await openAtTop('meowter-test-a.ts', 60);
+      await withGutterCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest');
+        await new Promise((r) => setTimeout(r, 600));
+        const cats = await measureGutter();
+        if (cats === undefined) {
+          console.log('DevTools endpoint not available; skipping the DOM measurement');
+          return;
+        }
+        assert.strictEqual(cats.length, 1, `one cat in the DOM: ${JSON.stringify(cats)}`);
+        const c = cats[0];
+        assert.ok(c.x >= c.marginX - 1 && c.x + c.w <= c.marginX + c.marginW + 1, `inside the margin: ${JSON.stringify(c)}`);
+        assert.ok(c.numberX < 0 || c.x + c.w <= c.numberX + 1, `left of the line number: ${JSON.stringify(c)}`);
+        assert.strictEqual(c.size, 'contain');
+        const lh = computeLineHeight(vscode.workspace.getConfiguration('editor').get<number>('fontSize', 14), 0, process.platform === 'darwin');
+        assert.ok(Math.abs(c.h - lh) <= 1 && c.h === c.lineH, `as tall as the line (${c.h} vs ${c.lineH} vs ${lh})`);
+        assert.ok(editor.document.lineCount > 0);
+      });
+    });
+
+    test('a burst animates once and then the still picture is back; bursts are blink, tail, groom, stretch, sleep and wake', async () => {
+      await openAtTop('meowter-test-a.ts', 60);
+      await withGutterCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest');
+        const line = cat().line;
+        for (const kind of ['blink', 'tail', 'groom', 'stretch'] as const) {
+          assert.strictEqual(api.playGutterCatBurst(kind), true, kind);
+          assert.strictEqual(cat().phase, 'burst');
+          assert.strictEqual(cat().burst, kind);
+          assert.ok(/@keyframes f\{/.test(cat().svg as string), `${kind} is an animation that plays once`);
+          assert.ok(!/infinite/.test(cat().svg as string));
+          await waitFor(atRest, `the ${kind} is over`, 6000);
+          assert.ok(still(cat().svg), 'a still picture again');
+          assert.strictEqual(cat().line, line, `${kind} stays on its line`);
+          assert.strictEqual(cat().pose, 'sit');
+        }
+        // falling asleep leaves it sleeping; waking leaves it sitting
+        assert.strictEqual(api.playGutterCatBurst('sleep'), true);
+        await waitFor(atRest, 'asleep', 6000);
+        assert.strictEqual(cat().pose, 'sleep');
+        assert.ok(still(cat().svg));
+        assert.strictEqual(api.playGutterCatBurst('wake'), true);
+        await waitFor(atRest, 'awake', 6000);
+        assert.strictEqual(cat().pose, 'sit');
+        const state = cat();
+        assert.strictEqual(state.typesCreated - state.typesDisposed <= 3, true, 'a still type per pose and nothing left over from the bursts');
+        assert.strictEqual(state.burstsPlayed, 6);
+      });
+    });
+
+    test('a hop jumps out of its line and lands on another visible line, then rests sitting', async () => {
+      const editor = await openAtTop('meowter-test-a.ts', 60);
+      await withGutterCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest');
+        const from = cat().line as number;
+        assert.strictEqual(api.playGutterCatBurst('hop'), true);
+        assert.strictEqual(cat().line, from, 'it starts on its own line');
+        await waitFor(() => cat().line !== from, 'it landed on another line');
+        const to = cat().line as number;
+        assert.ok(inView(editor, to), 'a visible line');
+        assert.ok(Math.abs(to - from) >= 2 && Math.abs(to - from) <= 6, `2 to 6 lines away (${from} to ${to})`);
+        await waitFor(atRest, 'the hop is over', 6000);
+        assert.strictEqual(cat().line, to);
+        assert.strictEqual(cat().pose, 'sit');
+        assert.ok(still(cat().svg));
+        await waitFor(settled, 'only the end of the rest is waiting');
+      });
+    });
+
+    test('left to itself it plays bursts now and then (scheduler running for real)', async function () {
+      this.timeout(60000);
+      await openAtTop('meowter-test-a.ts', 60);
+      await withGutterCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest');
+        const before = cat().burstsPlayed;
+        await waitFor(() => cat().burstsPlayed > before, 'the first burst, after a rest of 14 to 26 s', 35000);
+        await waitFor(atRest, 'and back to rest', 6000);
+      });
+    });
+
+    test('a cat whose line scrolls out of view lands on a visible line once the scrolling stops', async () => {
+      const editor = await openAtTop('meowter-test-a.ts', 300);
+      await withGutterCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest');
+        const from = cat().line as number;
+        editor.revealRange(new vscode.Range(250, 0, 250, 0), vscode.TextEditorRevealType.AtTop);
+        await waitFor(() => !inView(editor, from), 'the cat\'s line scrolled away');
+        await waitFor(() => cat().line !== from && inView(editor, cat().line as number), 'the cat is on a visible line again', 6000);
+        await waitFor(atRest, 'landed', 6000);
+        assert.strictEqual(cat().pose, 'sit');
+        const quiet = cat().burstsPlayed;
+        await new Promise((r) => setTimeout(r, 700));
+        assert.strictEqual(cat().burstsPlayed, quiet, 'no busy work while it sits there');
+        await waitFor(settled, 'nothing else is waiting');
+      });
+    });
+
+    test('it keeps off lines with a breakpoint, and moves away when one is set on its line', async () => {
+      const editor = await openAtTop('meowter-test-a.ts', 60);
+      await withGutterCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest');
+        const line = cat().line as number;
+        vscode.debug.addBreakpoints([new vscode.SourceBreakpoint(new vscode.Location(editor.document.uri, new vscode.Position(line, 0)))]);
+        await waitFor(() => cat().line !== line, 'the cat left the line with the breakpoint', 6000);
+        await waitFor(atRest, 'landed', 6000);
+        assert.ok(inView(editor, cat().line as number));
+        // hops avoid the line too
+        const here = cat().line as number;
+        const near = [here - 3, here + 3, here - 2, here + 2].filter((l) => l >= 0 && inView(editor, l));
+        vscode.debug.addBreakpoints(near.slice(0, 1).map((l) => new vscode.SourceBreakpoint(new vscode.Location(editor.document.uri, new vscode.Position(l, 0)))));
+        for (let i = 0; i < 6; i++) {
+          const before = cat().line as number;
+          assert.strictEqual(api.playGutterCatBurst('hop'), true);
+          await waitFor(() => cat().line !== before, 'hopped');
+          await waitFor(atRest, 'hop over', 6000);
+          assert.ok(!vscode.debug.breakpoints.some((b) => b instanceof vscode.SourceBreakpoint && b.location.range.start.line === cat().line), 'not onto a breakpoint');
+        }
+      });
+    });
+
+    test('a hop in flight survives the editor scrolling: it lands on a visible line and never jumps back to a stale one', async function () {
+      this.timeout(30000);
+      const editor = await openAtTop('meowter-test-a.ts', 300);
+      await withGutterCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest');
+        // scrolled away and back, so that the landing after the scroll is still playing when the hop starts
+        editor.revealRange(new vscode.Range(250, 0, 250, 0), vscode.TextEditorRevealType.AtTop);
+        await waitFor(() => cat().line !== undefined && inView(editor, cat().line as number) && cat().line! > 200, 'the cat followed the scroll', 8000);
+        await waitFor(atRest, 'landed far away', 8000);
+        editor.revealRange(new vscode.Range(0, 0, 0, 0), vscode.TextEditorRevealType.AtTop);
+        await new Promise((r) => setTimeout(r, 700));
+        assert.strictEqual(api.playGutterCatBurst('hop'), true);
+        await new Promise((r) => setTimeout(r, 300));
+        editor.revealRange(new vscode.Range(60, 0, 60, 0), vscode.TextEditorRevealType.AtTop);
+        await waitFor(() => !inView(editor, 5), 'scrolled again');
+        await waitFor(() => atRest() && inView(editor, cat().line as number) && (cat().line as number) >= 60, 'resting on the new screen', 8000);
+        const line = cat().line;
+        // the stale second half of the hop (or the end of the landing) would fire in the next seconds
+        for (let i = 0; i < 30; i++) {
+          await new Promise((r) => setTimeout(r, 100));
+          assert.strictEqual(cat().line, line, 'the cat stays where it landed');
+          assert.ok(inView(editor, cat().line as number), 'on a visible line');
+        }
+        await waitFor(settled, 'only the end of the rest is waiting');
+        assert.ok(cat().typesCreated - cat().typesDisposed <= 3, 'nothing left over');
+      });
+    });
+
+    test('a hop whose editor scrolled during its first half comes down on a visible line at once', async function () {
+      this.timeout(30000);
+      const editor = await openAtTop('meowter-test-a.ts', 300);
+      await withGutterCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest');
+        const from = cat().line as number;
+        assert.strictEqual(api.playGutterCatBurst('hop'), true);
+        await new Promise((r) => setTimeout(r, stepsDurationMs(hopOutSteps()) - 150));
+        editor.revealRange(new vscode.Range(200, 0, 200, 0), vscode.TextEditorRevealType.AtTop);
+        // (the second half starts about 150 ms later, before the scroll has settled)
+        const began = Date.now();
+        let checked = false;
+        while (Date.now() - began < 2000) {
+          if (cat().line !== from) {
+            if (!inView(editor, from)) {
+              assert.ok(inView(editor, cat().line as number), `the hop came down on a visible line (${cat().line}), not off-screen`);
+              checked = true;
+            }
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 5));
+        }
+        console.log(`hop scrolled mid-way: ${checked ? 'checked the landing' : 'the editor had not scrolled yet when it landed'}`);
+        await waitFor(() => atRest() && inView(editor, cat().line as number), 'resting on a visible line', 8000);
+      });
+    });
+
+    test('the cursor arriving on the cat\'s line moves it to another visible line once it has settled, and typing there does not move it again', async function () {
+      this.timeout(30000);
+      const editor = await openAtTop('meowter-test-a.ts', 60);
+      await withGutterCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest');
+        const line = cat().line as number;
+        editor.selection = new vscode.Selection(line, 0, line, 0);
+        await waitFor(() => cat().line !== line, 'the cat left the cursor line', 6000);
+        const moved = cat().line as number;
+        assert.ok(inView(editor, moved), 'a visible line');
+        assert.notStrictEqual(moved, editor.selection.active.line, 'not onto the cursor line');
+        await waitFor(atRest, 'landed', 6000);
+        // typing on the cursor line: the cat is elsewhere and stays there
+        const created = cat().typesCreated;
+        const bursts = cat().burstsPlayed;
+        for (let i = 0; i < 12; i++) {
+          await editor.edit((b) => b.insert(new vscode.Position(line, 0), 'x'), { undoStopBefore: false, undoStopAfter: false });
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        await new Promise((r) => setTimeout(r, 900));
+        assert.strictEqual(cat().line, moved, 'no second move');
+        assert.strictEqual(cat().typesCreated, created, 'no second landing');
+        assert.strictEqual(cat().burstsPlayed, bursts);
+        await waitFor(settled, 'only the end of the rest is waiting');
+        await vscode.commands.executeCommand('workbench.action.files.revert');
+      });
+    });
+
+    test('typing on the cat\'s own line moves it once, after the typing pauses', async function () {
+      this.timeout(30000);
+      const editor = await openAtTop('meowter-test-a.ts', 60);
+      await withGutterCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest');
+        const line = cat().line as number;
+        editor.selection = new vscode.Selection(line, 0, line, 0);
+        const seen = new Set<number>();
+        // keystrokes 60 ms apart keep pushing the move back: it happens when they stop
+        for (let i = 0; i < 12; i++) {
+          editor.selection = new vscode.Selection(line, i, line, i);
+          await new Promise((r) => setTimeout(r, 60));
+          seen.add(cat().line as number);
+        }
+        assert.deepStrictEqual([...seen], [line], 'it waits for the typing to pause');
+        await waitFor(() => cat().line !== line, 'moved once the typing paused', 6000);
+        const moved = cat().line;
+        await waitFor(atRest, 'landed', 6000);
+        assert.strictEqual(cat().line, moved);
+        assert.notStrictEqual(cat().line, line);
+      });
+    });
+
+    test('with no other line to go to (a one-line file) the cat stays put when the cursor arrives', async function () {
+      this.timeout(30000);
+      const editor = await openAtTop('meowter-test-one.ts', 1);
+      await withGutterCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest');
+        assert.strictEqual(cat().line, 0);
+        const created = cat().typesCreated;
+        editor.selection = new vscode.Selection(0, 3, 0, 3);
+        await new Promise((r) => setTimeout(r, 1200));
+        assert.strictEqual(cat().line, 0);
+        assert.strictEqual(cat().typesCreated, created, 'no landing is played on the same line');
+        await waitFor(settled, 'only the end of the rest is waiting');
+        assert.strictEqual(cat().visible, true);
+      });
+    });
+
+    test('the cursor on another line, or the setting off, costs nothing (no timer)', async () => {
+      const editor = await openAtTop('meowter-test-a.ts', 60);
+      await withGutterCat(undefined, async () => {
+        await waitFor(settled, 'cat at rest');
+        const line = cat().line as number;
+        editor.selection = new vscode.Selection(line === 3 ? 4 : 3, 0, line === 3 ? 4 : 3, 0);
+        await new Promise((r) => setTimeout(r, 200));
+        assert.strictEqual(cat().timers, 1, 'only the end of the rest is waiting');
+        assert.strictEqual(cat().line, line);
+      });
+      editor.selection = new vscode.Selection(5, 0, 5, 0);
+      await new Promise((r) => setTimeout(r, 200));
+      assert.strictEqual(cat().timers, 0, 'switched off: nothing is running');
+    });
+
+    test('lines added above it move it down with its line', async function () {
+      const editor = await openAtTop('meowter-test-a.ts', 60);
+      await withGutterCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest');
+        const line = cat().line as number;
+        if (line < 3) {
+          return this.skip();
+        }
+        await editor.edit((b) => b.insert(new vscode.Position(0, 0), '// one\n// two\n'));
+        assert.strictEqual(cat().line, line + 2);
+        await editor.edit((b) => b.delete(new vscode.Range(0, 0, 2, 0)));
+        assert.strictEqual(cat().line, line);
+        await vscode.commands.executeCommand('workbench.action.files.revert');
+      });
+    });
+
+    test('only the active editor has the cat, and it moves to the new active editor at once', async function () {
+      const a = await openAtTop('meowter-test-a.ts', 60, vscode.ViewColumn.One);
+      const b = await openAtTop('meowter-test-b.ts', 60, vscode.ViewColumn.Two);
+      await withGutterCat(undefined, async () => {
+        await waitFor(() => cat().uri === b.document.uri.toString() && atRest(), 'the cat is in the active editor');
+        await vscode.window.showTextDocument(a.document, { viewColumn: vscode.ViewColumn.One, preview: false });
+        await vscode.commands.executeCommand('workbench.action.focusFirstEditorGroup');
+        if (vscode.window.activeTextEditor?.document !== a.document) {
+          await new Promise((r) => setTimeout(r, 500));
+        }
+        if (vscode.window.activeTextEditor?.document !== a.document) {
+          // An unfocused window keeps the other editor active whatever is shown; closing the active editor hands over.
+          await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+          await waitFor(() => vscode.window.activeTextEditor?.document === a.document, 'the other editor is active', 3000).catch(() => undefined);
+        }
+        if (vscode.window.activeTextEditor?.document !== a.document) {
+          console.log('the window does not make the other editor active (not focused); skipping the switch check');
+          return this.skip();
+        }
+        await waitFor(() => cat().uri === a.document.uri.toString(), 'the cat moved to the other editor', 2000);
+        assert.ok(inView(a, cat().line as number));
+        assert.strictEqual(cat().phase, 'rest');
+        assert.strictEqual(cat().typesCreated - cat().typesDisposed <= 2, true, 'the old editor lost its cat');
+      });
+    });
+
+    test('switching tabs in one group moves the cat to the newly active editor at once', async function () {
+      const a = await openAtTop('meowter-test-a.ts', 60);
+      const b = await openAtTop('meowter-test-b.ts', 60);
+      await withGutterCat(undefined, async () => {
+        await waitFor(() => cat().uri === b.document.uri.toString() && atRest(), 'the cat is in the active editor');
+        await vscode.window.showTextDocument(a.document, { viewColumn: vscode.ViewColumn.One, preview: false });
+        if (vscode.window.activeTextEditor?.document !== a.document) {
+          console.log('the window does not make the other editor active (not focused); skipping the tab switch check');
+          return this.skip();
+        }
+        await waitFor(() => cat().uri === a.document.uri.toString(), 'the cat moved to the other tab', 2000);
+        assert.ok(inView(a, cat().line as number));
+        assert.strictEqual(cat().pose, 'sit');
+        await vscode.window.showTextDocument(b.document, { viewColumn: vscode.ViewColumn.One, preview: false });
+        await waitFor(() => cat().uri === b.document.uri.toString(), 'and back', 2000);
+        await waitFor(() => cat().typesCreated - cat().typesDisposed <= 2, 'one cat at a time');
+      });
+    });
+
+    test('it stays during a break, still works, and nothing about it changes when the break ends', async () => {
+      const editor = await openAtTop('meowter-test-a.ts', 60);
+      await withGutterCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest');
+        const line = cat().line;
+        await api.startBreakNow();
+        assert.strictEqual(api.getBreakMode(), 'overlay');
+        await new Promise((r) => setTimeout(r, 600));
+        assert.strictEqual(cat().visible, true, 'the cat does not hide');
+        assert.strictEqual(cat().line, line);
+        assert.strictEqual(cat().uri, editor.document.uri.toString());
+        assert.strictEqual(cat().enabled, true);
+        assert.strictEqual(api.playGutterCatBurst('groom'), true, 'it still plays during the break');
+        assert.strictEqual(cat().phase, 'burst');
+        await waitFor(atRest, 'burst over', 6000);
+        assert.ok(cat().timers >= 1, 'its scheduler keeps running');
+        await api.pause();
+        await new Promise((r) => setTimeout(r, 400));
+        assert.strictEqual(cat().visible, true);
+        assert.strictEqual(cat().line, line);
+      });
+    });
+
+    test('it stays during a break in the cat tab too (the setting is all that decides)', async () => {
+      await openAtTop('meowter-test-a.ts', 60);
+      await withGutterCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest');
+        await api.startBreakNow();
+        await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+        await waitFor(() => !cat().visible, 'no editor, so no cat');
+        await api.pause();
+        const again = await openAtTop('meowter-test-a.ts', 60);
+        await waitFor(atRest, 'back with an editor');
+        assert.strictEqual(cat().uri, again.document.uri.toString());
+      });
+    });
+
+    test('changing the coat changes the picture, live, on the same line and pose', async () => {
+      await openAtTop('meowter-test-a.ts', 60);
+      await withGutterCat('orange', async () => {
+        await waitFor(atRest, 'cat at rest');
+        const orange = cat();
+        assert.ok((orange.svg as string).includes(coatVars('orange').split(';')[0]));
+        const cfg = vscode.workspace.getConfiguration('meowter');
+        for (const coat of ['siamese', 'black']) {
+          await cfg.update('companionCoat', coat, vscode.ConfigurationTarget.Global);
+          await waitFor(() => cat().coat === coat && cat().svg !== orange.svg, `the ${coat} cat`);
+          const state = cat();
+          assert.ok((state.svg as string).includes(coatVars(coat).split(';')[0]), `${coat} colours in the picture`);
+          assert.strictEqual(state.line, orange.line, 'same spot');
+          assert.strictEqual(state.pose, 'sit');
+          assert.ok(still(state.svg));
+        }
+        await waitFor(() => cat().typesCreated - cat().typesDisposed === 1, 'the old coat\'s picture is gone');
+        // a burst in the new coat
+        assert.strictEqual(api.playGutterCatBurst('blink'), true);
+        assert.ok((cat().svg as string).includes(coatVars('black').split(';')[0]));
+      });
+    });
+
+    test('the cursor cat and the gutter cat can both be on, each in its own place', async () => {
+      const editor = await openAtTop('meowter-test-a.ts', 60);
+      editor.selection = new vscode.Selection(4, 0, 4, 0);
+      const cfg = vscode.workspace.getConfiguration('meowter');
+      await cfg.update('cursorCat', true, vscode.ConfigurationTarget.Global);
+      try {
+        await withGutterCat(undefined, async () => {
+          await waitFor(atRest, 'gutter cat');
+          await waitFor(() => api.getCursorCatState().visible, 'cursor cat');
+          assert.notStrictEqual(cat().line, 4, 'the gutter cat keeps off the cursor line');
+          assert.strictEqual(api.getCursorCatState().line, 4);
+          await api.startBreakNow();
+          await waitFor(() => !api.getCursorCatState().visible, 'the cursor cat steps aside');
+          assert.strictEqual(cat().visible, true, 'the gutter cat stays');
+          await api.pause();
+        });
+      } finally {
+        await cfg.update('cursorCat', undefined, vscode.ConfigurationTarget.Global);
+      }
+    });
+
+    test('disabling it removes the cat and every decoration and timer it made', async () => {
+      const editor = await openAtTop('meowter-test-a.ts', 60);
+      await withGutterCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest');
+        api.playGutterCatBurst('hop');
+        await waitFor(() => cat().phase === 'burst', 'mid-burst');
+        await vscode.workspace.getConfiguration('meowter').update('gutterCat', false, vscode.ConfigurationTarget.Global);
+        await waitFor(() => !cat().visible, 'the cat is gone');
+        const state = cat();
+        assert.strictEqual(state.enabled, false);
+        assert.strictEqual(state.line, undefined);
+        assert.strictEqual(state.svg, undefined);
+        assert.strictEqual(state.phase, 'stopped');
+        assert.strictEqual(state.timers, 0, 'no timer left');
+        assert.strictEqual(state.typesCreated, state.typesDisposed, 'nothing leaks');
+        const cats = await measureGutter();
+        if (cats !== undefined && vscode.window.state.focused) {
+          assert.strictEqual(cats.length, 0, 'nothing left in the DOM');
+        }
+        assert.ok(editor);
+        // and it can be switched on again
+        await vscode.workspace.getConfiguration('meowter').update('gutterCat', true, vscode.ConfigurationTarget.Global);
+        await waitFor(atRest, 'back');
+      });
+    });
+
+    test('swapping pictures never leaves a frame without a cat or shows two on different lines (real DOM, every frame)', async function () {
+      requireFocusedWindow(this);
+      await openAtTop('meowter-test-a.ts', 60);
+      await withGutterCat('orange', async () => {
+        await waitFor(atRest, 'cat at rest');
+        await new Promise((r) => setTimeout(r, 600));
+        const noGaps = (frames: Array<{ n: number; ys: number[] }>, what: string, allowEmpty = 0): void => {
+          assert.ok(frames.length > 10, `${what}: sampled ${frames.length} frames`);
+          assert.ok(frames.filter((f) => f.n === 0).length <= allowEmpty, `${what}: a frame with no cat: ${JSON.stringify(frames.filter((x) => x.n === 0).length)}`);
+          for (const f of frames) {
+            assert.ok(f.n <= 2 && f.ys.every((y) => y === f.ys[0]), `${what}: two cats apart: ${JSON.stringify(f)}`);
+          }
+        };
+        // rest to blink to rest: the swaps happen in the same spot
+        const blink = await sampleGutterFrames(async () => {
+          api.playGutterCatBurst('blink');
+          await waitFor(atRest, 'blink over', 6000);
+          await new Promise((r) => setTimeout(r, 300));
+        });
+        if (blink === undefined) {
+          console.log('DevTools endpoint not available; skipping the DOM sampling');
+          return;
+        }
+        noGaps(blink, 'blink');
+        // a coat change
+        const coatChange = await sampleGutterFrames(async () => {
+          await vscode.workspace.getConfiguration('meowter').update('companionCoat', 'grey', vscode.ConfigurationTarget.Global);
+          await waitFor(() => cat().coat === 'grey', 'grey');
+          await new Promise((r) => setTimeout(r, 400));
+        });
+        noGaps(coatChange ?? [], 'coat change');
+        // the hop: out on one line, in on the next; the cat is out of the picture (still an element) in between
+        const hop = await sampleGutterFrames(async () => {
+          api.playGutterCatBurst('hop');
+          await waitFor(atRest, 'hop over', 6000);
+          await new Promise((r) => setTimeout(r, 300));
+        });
+        assert.ok(hop && hop.length > 20);
+        assert.ok((hop ?? []).every((f) => f.n >= 1), 'there is always a gutter icon element (the cat is in or out of its picture)');
+        assert.strictEqual(hop?.[hop.length - 1].n, 1, 'one cat once it has settled');
       });
     });
   });

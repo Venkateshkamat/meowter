@@ -39,7 +39,8 @@ Cats are dealt out to the enabled styles in turn, so the default 6 cats are one 
 | `meowter.catCount` | 6 | Cats in each window (2 to 30), shared out over its visible editors. |
 | `meowter.styles` | all on | Turn each style on or off: `wanderer`, `climber`, `bouncer`, `yarnChaser`, `fighters`. |
 | `meowter.cursorCat` | off | Show a small cat that sits at the end of the line your text cursor is on. It hops when the cursor moves to another line, and steps aside during a break. |
-| `meowter.companionCoat` | `orange` | Coat of the small cats that keep you company (the cursor cat): `orange`, `grey`, `black`, `white`, `calico`, `tuxedo`, `brown` or `siamese`. |
+| `meowter.gutterCat` | off | Show a small cat that sits in the margin beside the line numbers and now and then plays. It sits or sleeps, and every 20 seconds or so plays for a few seconds (a blink, a groom, a stretch, a hop to another line). It lives in the active editor only and stays during a break. |
+| `meowter.companionCoat` | `orange` | Coat of the small cats that keep you company (the cursor cat and the gutter cat): `orange`, `grey`, `black`, `white`, `calico`, `tuxedo`, `brown` or `siamese`. |
 
 Command: **Meowter: Set Break Interval**.
 
@@ -47,6 +48,7 @@ Command: **Meowter: Set Break Interval**.
 
 - Cats move with the text when you scroll sideways.
 - The cursor cat sits just after the last character, so at the end of a long line that is not wrapped it can be partly under the scrollbar when the editor first scrolls to the cursor; scroll right a little to bring all of it into view.
+- The gutter cat needs the editor's margin (`editor.glyphMargin`, on by default). Where a breakpoint shares the cat's line, the margin widens to fit both; the cat moves to another line when you set one on its line, and likewise when your text cursor arrives on its line (the quick-fix lightbulb would widen the margin there too).
 - Very long lines can make the cats' area narrower than the editor (not with word wrap on).
 - When you scroll fast, the cats can vanish for a moment until they catch up with the new lines.
 

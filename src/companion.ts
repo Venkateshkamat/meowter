@@ -1,6 +1,6 @@
 /**
  * Settings and rules shared by the small "companion" cats that keep you company while you work (the cat at the end
- * of your cursor line today, a gutter cat later), as opposed to the big cats of a break. Pure (no vscode, no DOM).
+ * of your cursor line and the cat in the gutter), as opposed to the big cats of a break. Pure (no vscode, no DOM).
  */
 import { coatVars, COATS } from './catArt';
 
@@ -18,9 +18,14 @@ export function parseCursorCat(value: unknown): boolean {
   return value === true;
 }
 
+/** The `meowter.gutterCat` setting value: only a real `true` switches the cat on (off by default). */
+export function parseGutterCat(value: unknown): boolean {
+  return value === true;
+}
+
 /**
- * Whether a companion cat is drawn: the setting is on and no break is running (the big cats are out, so the small
- * one steps aside, and comes back when the break ends).
+ * Whether the cursor cat is drawn: the setting is on and no break is running (the big cats are out, so the small
+ * one steps aside, and comes back when the break ends). The gutter cat does not use this: it stays during a break.
  */
 export function companionVisible(enabled: boolean, breakActive: boolean): boolean {
   return enabled && !breakActive;

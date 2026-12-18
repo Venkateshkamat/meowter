@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
-import { CatOverlay } from './catOverlay';
 import { companionVisible, normalizeCompanionCoat } from './companion';
+import { activeCompanionEditor } from './companionEditor';
 import {
   buildHopSvg,
   buildRestSvg,
@@ -190,12 +190,6 @@ export class CursorCat implements vscode.Disposable {
     this.maxWait = undefined;
   }
 
-  /** The editor the cat sits in: the active text editor, if it is an editor tab (not an output or terminal one). */
-  private static target(): vscode.TextEditor | undefined {
-    const active = vscode.window.activeTextEditor;
-    return active && CatOverlay.surfaces().some((s) => s.editor === active) ? active : undefined;
-  }
-
   /** Takes the cat away at once (no overlap needed: nothing replaces it). */
   private clear(): void {
     if (this.hop) {
@@ -251,7 +245,7 @@ export class CursorCat implements vscode.Disposable {
   }
 
   private place(): void {
-    const editor = this.visible ? CursorCat.target() : undefined;
+    const editor = this.visible ? activeCompanionEditor() : undefined;
     if (!editor) {
       this.clear();
       return;
