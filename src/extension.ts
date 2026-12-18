@@ -3,6 +3,8 @@ import { ActivityTracker } from './activity';
 import { BreakPanel, WebviewReport } from './breakPanel';
 import { CatOverlay, OverlayState } from './catOverlay';
 import { CatStyle, enabledStyles } from './catStyles';
+import { normalizeCompanionCoat, parseCursorCat } from './companion';
+import { CursorCat, CursorCatState } from './cursorCat';
 import { Notifier, NOTICE_BUTTON, NOTICE_MESSAGE, shouldPauseForNotice } from './notice';
 import { SharedStateStore, StateWatcher } from './sharedState';
 import { SharedTimer } from './stateSync';
@@ -68,6 +70,8 @@ export interface MeowterTestApi {
   getWebviewReport(): WebviewReport;
   /** Decorations currently drawn over the visible editors. */
   getOverlayState(): OverlayState;
+  /** The small cat at the end of the cursor line: whether it is drawn, where, and its picture. */
+  getCursorCatState(): CursorCatState;
   /** Replaces the break notification UI (tests); pass undefined to restore the real one. */
   setNotifier(notifier: Notifier | undefined): void;
   /** How this window shows the current break: cats over the editors, or the fallback cat tab. */
@@ -94,6 +98,10 @@ interface Settings {
   catCount: number;
   /** The enabled cat styles, in the fixed style order. */
   styles: CatStyle[];
+  /** Show the small cat at the end of the line the text cursor is on. */
+  cursorCat: boolean;
+  /** Coat of the small companion cats (the cursor cat). */
+  companionCoat: string;
 }
 
 function readSettings(): Settings {
@@ -103,7 +111,9 @@ function readSettings(): Settings {
       normalizeMinutes(cfg.get('breakIntervalMinutes'), DEFAULT_BREAK_INTERVAL_MINUTES) * MS_PER_MINUTE,
     idleMs: normalizeMinutes(cfg.get('idleThresholdMinutes'), DEFAULT_IDLE_THRESHOLD_MINUTES) * MS_PER_MINUTE,
     catCount: normalizeCatCount(cfg.get('catCount')),
-    styles: enabledStyles(cfg.get('styles'))
+    styles: enabledStyles(cfg.get('styles')),
+    cursorCat: parseCursorCat(cfg.get('cursorCat')),
+    companionCoat: normalizeCompanionCoat(cfg.get('companionCoat'))
   };
 }
 
@@ -129,6 +139,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<Meowte
   const activity = new ActivityTracker();
   const breakPanel = new BreakPanel(context.extensionUri);
   const overlay = new CatOverlay();
+  const cursorCat = new CursorCat();
+  /** The small cat follows the settings and steps aside while a break is showing. */
+  const updateCursorCat = (): void =>
+    cursorCat.configure({ enabled: settings.cursorCat, coat: settings.companionCoat, breakActive: core.view.breakActive });
   let notifier: Notifier = vscodeNotifier;
   let breakMode: 'overlay' | 'tab' | undefined;
   let noticedBreakId: number | undefined;
@@ -193,6 +207,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Meowte
     const state = core.view;
     reconciledKey = stateKey(state);
     updateStatusBar(state);
+    updateCursorCat();
     if (state.breakActive) {
       showNotice(state.breakId);
       if (!breakMode) {
@@ -257,6 +272,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Meowte
   const sync = async (): Promise<void> => {
     const view = core.view;
     updateStatusBar(view);
+    updateCursorCat();
     if (core.breakPending) {
       // A break this window just started is a guess until it is in the file (its id may change when another
       // window started one first): show the surfaces and the notification once it is written.
@@ -439,6 +455,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Meowte
     activity,
     breakPanel,
     overlay,
+    cursorCat,
     statusBar,
     breakPanel.onDidRequestPause(() => void pause()),
     vscode.commands.registerCommand(PAUSE_COMMAND, () => pause()),
@@ -459,6 +476,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Meowte
       if (e.affectsConfiguration('meowter')) {
         const previous = settings.intervalMs;
         settings = readSettings();
+        updateCursorCat();
         if (settings.intervalMs !== previous) {
           // A lower interval the time counted has already reached starts the break after a minute more of use, not
           // mid-typing in the Settings editor; a value above the time counted needs no grace.
@@ -526,6 +544,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Meowte
   };
 
   statusBar.show();
+  updateCursorCat();
   await tick();
 
   // The test API is exposed only in Test mode; otherwise nothing is exported.
@@ -556,6 +575,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Meowte
     getBreakPanelForTest: () => breakPanel.webviewPanel,
     getWebviewReport: () => breakPanel.webviewReport,
     getOverlayState: () => overlay.getState(),
+    getCursorCatState: () => cursorCat.getState(),
     setNotifier: (n) => {
       notifier = n ?? vscodeNotifier;
     },

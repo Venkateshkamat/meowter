@@ -4,6 +4,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import type { MeowterTestApi } from '../../extension';
 import type { Notifier } from '../../notice';
+import { coatVars } from '../../catArt';
 import { assignStyles, enabledStyles, STYLE_NAMES } from '../../catStyles';
 import { computeLineHeight, overlayWidthPx } from '../../overlayLayout';
 import { EXTENSION_MODE_TEST } from '../../testApi';
@@ -1158,6 +1159,370 @@ suite('Meowter extension', () => {
       await api.tickNow();
       await waitFor(() => !api.getOverlayState().active, 'decorations removed by shared state');
       assert.strictEqual(api.getState().breakId, state.breakId);
+    });
+  });
+
+  suite('cursor cat', () => {
+    /** Turns the cursor cat on (with a coat) for one test and restores the defaults afterwards. */
+    async function withCursorCat(coat: string | undefined, body: () => Promise<void>): Promise<void> {
+      const cfg = vscode.workspace.getConfiguration('meowter');
+      await cfg.update('cursorCat', true, vscode.ConfigurationTarget.Global);
+      await cfg.update('companionCoat', coat, vscode.ConfigurationTarget.Global);
+      try {
+        await body();
+      } finally {
+        await cfg.update('cursorCat', undefined, vscode.ConfigurationTarget.Global);
+        await cfg.update('companionCoat', undefined, vscode.ConfigurationTarget.Global);
+      }
+    }
+
+    const moveCaret = (editor: vscode.TextEditor, line: number, character = 0): void => {
+      editor.selection = new vscode.Selection(line, character, line, character);
+    };
+    const atRest = (): boolean => api.getCursorCatState().visible && !api.getCursorCatState().hopping;
+
+    /** The cat decorations in the DOM: where the cat is relative to the end of the text of its line. */
+    async function measureCats(): Promise<Array<{ x: number; textRight: number; lineH: number; pe: string; bg: string; baseline: number; feet: number }> | undefined> {
+      const port = process.env.MEOWTER_CDP_PORT;
+      const WS = (globalThis as unknown as { WebSocket?: new (url: string) => any }).WebSocket;
+      if (!port || !WS) {
+        return undefined;
+      }
+      const expression = `JSON.stringify([...document.querySelectorAll('.monaco-editor .view-lines span[class*="ced-"]')]
+        .filter((e) => /svg/.test(getComputedStyle(e, '::after').backgroundImage))
+        .map((e) => {
+          const cs = getComputedStyle(e, '::after'); const r = e.getBoundingClientRect();
+          const line = e.closest('.view-line'); const lr = line.getBoundingClientRect();
+          const texts = [...line.querySelectorAll('span > span')].filter((s) => !/ced-/.test(s.className) && s.textContent);
+          const last = texts[texts.length - 1]; const lt = last && last.getBoundingClientRect();
+          return { x: r.x, textRight: lt ? lt.right : lr.x, lineH: lr.height, pe: cs.pointerEvents, bg: cs.backgroundImage.slice(0, 30),
+            baseline: r.y, feet: parseFloat(cs.top) };
+        }))`;
+      const targets = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()) as Array<{ type: string; webSocketDebuggerUrl: string }>;
+      for (const target of targets.filter((t) => t.type === 'page')) {
+        const result = await new Promise<string | undefined>((resolve) => {
+          const ws = new WS(target.webSocketDebuggerUrl);
+          const timer = setTimeout(() => {
+            ws.close();
+            resolve(undefined);
+          }, 5000);
+          ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }));
+          ws.onmessage = (m: { data: string }) => {
+            clearTimeout(timer);
+            ws.close();
+            try {
+              resolve(JSON.parse(m.data).result?.result?.value);
+            } catch {
+              resolve(undefined);
+            }
+          };
+          ws.onerror = () => {
+            clearTimeout(timer);
+            resolve(undefined);
+          };
+        });
+        const list = result ? JSON.parse(result) : [];
+        if (list.length > 0) {
+          return list;
+        }
+      }
+      return [];
+    }
+
+    /**
+     * Watches the real DOM once per animation frame (over the DevTools endpoint) and returns where the cat elements
+     * were in every frame. Returns undefined when that is not available.
+     */
+    async function sampleFrames(action: () => Promise<void>): Promise<Array<{ t: number; at: string[] }> | undefined> {
+      const port = process.env.MEOWTER_CDP_PORT;
+      const WS = (globalThis as unknown as { WebSocket?: new (url: string) => any }).WebSocket;
+      if (!port || !WS) {
+        return undefined;
+      }
+      const targets = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()) as Array<{ type: string; url: string; webSocketDebuggerUrl: string }>;
+      const target = targets.find((t) => t.type === 'page' && /workbench/.test(t.url));
+      if (!target) {
+        return undefined;
+      }
+      const ws = new WS(target.webSocketDebuggerUrl);
+      await new Promise<void>((resolve, reject) => {
+        ws.onopen = () => resolve();
+        ws.onerror = () => reject(new Error('DevTools connection failed'));
+      });
+      let nextId = 0;
+      const pending = new Map<number, (value: string | undefined) => void>();
+      ws.onmessage = (m: { data: string }) => {
+        const msg = JSON.parse(m.data);
+        pending.get(msg.id)?.(msg.result?.result?.value);
+        pending.delete(msg.id);
+      };
+      const evaluate = (expression: string): Promise<string | undefined> =>
+        new Promise((resolve) => {
+          const id = ++nextId;
+          pending.set(id, resolve);
+          ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }));
+        });
+      try {
+        await evaluate(`window.__catFrames = []; window.__catRun = true;
+          (function loop() {
+            const cats = [...document.querySelectorAll('.monaco-editor .view-lines span[class*="ced-"]')]
+              .filter((e) => /svg/.test(getComputedStyle(e, '::after').backgroundImage))
+              .map((e) => { const r = e.getBoundingClientRect(); return Math.round(r.x) + ',' + Math.round(r.y); });
+            window.__catFrames.push({ t: Math.round(performance.now()), at: cats });
+            if (window.__catRun) requestAnimationFrame(loop);
+          })(); true`);
+        await new Promise((r) => setTimeout(r, 150));
+        await action();
+        await evaluate('window.__catRun = false; true');
+        await new Promise((r) => setTimeout(r, 100));
+        return JSON.parse((await evaluate('JSON.stringify(window.__catFrames)')) ?? '[]');
+      } finally {
+        ws.close();
+      }
+    }
+
+    test('is off by default: no cat decoration', async () => {
+      const cfg = vscode.workspace.getConfiguration('meowter');
+      assert.strictEqual(cfg.inspect('cursorCat')?.defaultValue, false);
+      assert.strictEqual(cfg.inspect('companionCoat')?.defaultValue, 'orange');
+      assert.strictEqual(cfg.get('cursorCat'), false);
+      await openCode('meowter-test-a.ts', 40);
+      await new Promise((r) => setTimeout(r, 400));
+      const state = api.getCursorCatState();
+      assert.strictEqual(state.enabled, false);
+      assert.strictEqual(state.visible, false);
+      assert.strictEqual(state.svg, undefined);
+      assert.strictEqual(state.typesCreated - state.typesDisposed, 0, 'no decoration type is alive');
+    });
+
+    test('enabling it shows the cat on the line the cursor is on, with no reload', async () => {
+      const editor = await openCode('meowter-test-a.ts', 40);
+      moveCaret(editor, 5, 3);
+      await withCursorCat(undefined, async () => {
+        await waitFor(() => api.getCursorCatState().visible, 'the cat is shown');
+        const state = api.getCursorCatState();
+        assert.strictEqual(state.enabled, true);
+        assert.strictEqual(state.line, 5);
+        assert.strictEqual(state.uri, editor.document.uri.toString());
+        assert.strictEqual(state.hopping, false, 'it simply sits there when first shown');
+        assert.strictEqual(state.coat, 'orange');
+        assert.ok(state.svg?.startsWith('<svg'));
+        assert.ok(!/@keyframes|<animate/.test(state.svg as string), 'a still picture');
+        assert.strictEqual(state.scale, 1);
+      });
+    });
+
+    test('moving the caret to another line hops the cat there, and it settles into a still pose', async () => {
+      const editor = await openCode('meowter-test-a.ts', 60);
+      moveCaret(editor, 2);
+      await withCursorCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest on line 2');
+        assert.strictEqual(api.getCursorCatState().line, 2);
+        moveCaret(editor, 12, 4);
+        await waitFor(() => api.getCursorCatState().line === 12, 'the cat moved to line 12');
+        assert.strictEqual(api.getCursorCatState().hopping, true, 'it hops');
+        assert.ok(/@keyframes m\{/.test(api.getCursorCatState().svg as string), 'the hop is an animation that plays once');
+        await waitFor(atRest, 'the hop is over', 5000);
+        assert.ok(!/@keyframes|<animate/.test(api.getCursorCatState().svg as string), 'resting is a still picture again');
+        // Far away: it drops in instead of crossing the file.
+        moveCaret(editor, 55);
+        await waitFor(() => api.getCursorCatState().line === 55, 'the cat moved to line 55');
+        await waitFor(atRest, 'the drop is over', 5000);
+        // Primary selection only: a second cursor does not bring a second cat.
+        editor.selections = [new vscode.Selection(3, 0, 3, 0), new vscode.Selection(30, 0, 30, 0)];
+        await waitFor(() => api.getCursorCatState().line === 3, 'the cat follows the primary selection');
+        await waitFor(atRest, 'settled', 5000);
+        assert.strictEqual(api.getCursorCatState().typesCreated - api.getCursorCatState().typesDisposed <= 2, true);
+      });
+    });
+
+    test('typing on the same line keeps the cat at the end of it without hopping again', async () => {
+      const editor = await openCode('meowter-test-a.ts', 30);
+      moveCaret(editor, 7);
+      await withCursorCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest');
+        const before = api.getCursorCatState();
+        const end = editor.document.lineAt(7).range.end;
+        await editor.edit((b) => b.insert(end, ' more text'));
+        moveCaret(editor, 7, editor.document.lineAt(7).text.length);
+        await new Promise((r) => setTimeout(r, 600));
+        const after = api.getCursorCatState();
+        assert.strictEqual(after.line, 7);
+        assert.strictEqual(after.hopping, false);
+        assert.strictEqual(after.svg, before.svg, 'the picture is the same one');
+        await vscode.commands.executeCommand('workbench.action.files.revert');
+      });
+    });
+
+    test('only the active editor has the cat', async function () {
+      const a = await openCode('meowter-test-a.ts', 30, vscode.ViewColumn.One);
+      moveCaret(a, 4);
+      const b = await openCode('meowter-test-b.ts', 30, vscode.ViewColumn.Two);
+      moveCaret(b, 9);
+      await withCursorCat(undefined, async () => {
+        await waitFor(() => api.getCursorCatState().uri === b.document.uri.toString(), 'the cat is in the active editor');
+        assert.strictEqual(api.getCursorCatState().line, 9);
+        await vscode.window.showTextDocument(a.document, { viewColumn: vscode.ViewColumn.One, preview: false });
+        await vscode.commands.executeCommand('workbench.action.focusFirstEditorGroup');
+        if (vscode.window.activeTextEditor?.document !== a.document) {
+          // An unfocused window can keep the other editor active whatever is shown (as the refocus test above notes).
+          await new Promise((r) => setTimeout(r, 500));
+        }
+        if (vscode.window.activeTextEditor?.document !== a.document) {
+          console.log('the window does not make the other editor active (not focused); skipping the switch check');
+          return this.skip();
+        }
+        await waitFor(() => api.getCursorCatState().uri === a.document.uri.toString(), 'the cat moved to the other editor');
+        assert.strictEqual(api.getCursorCatState().line, 4);
+        assert.strictEqual(api.getCursorCatState().hopping, false, 'it does not hop between editors');
+        const state = api.getCursorCatState();
+        assert.strictEqual(state.typesCreated - state.typesDisposed, 1, 'the old editor lost its cat at once, not after an overlap');
+      });
+    });
+
+    test('a break hides the cat (over the code) and the end of the break brings it back', async () => {
+      const editor = await openCode('meowter-test-a.ts', 40);
+      moveCaret(editor, 6);
+      await withCursorCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest');
+        await api.startBreakNow();
+        assert.strictEqual(api.getBreakMode(), 'overlay');
+        await waitFor(() => !api.getCursorCatState().visible, 'the cat steps aside for the big cats');
+        assert.strictEqual(api.getCursorCatState().enabled, true, 'the setting is still on');
+        assert.strictEqual(api.getCursorCatState().svg, undefined);
+        // Moving the caret during the break does not bring it back.
+        moveCaret(editor, 10);
+        await new Promise((r) => setTimeout(r, 500));
+        assert.strictEqual(api.getCursorCatState().visible, false);
+        await api.pause();
+        await waitFor(atRest, 'the cat is back after the break');
+        assert.strictEqual(api.getCursorCatState().line, 10, 'on the line the cursor is on now');
+      });
+    });
+
+    test('a break in the cat tab (no editor) hides it too, and it returns afterwards', async () => {
+      const editor = await openCode('meowter-test-a.ts', 40);
+      moveCaret(editor, 3);
+      await withCursorCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest');
+        await api.startBreakNow();
+        await waitFor(() => !api.getCursorCatState().visible, 'hidden during the break');
+        await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+        await new Promise((r) => setTimeout(r, 400));
+        assert.strictEqual(api.getCursorCatState().visible, false);
+        await api.pause();
+        const again = await openCode('meowter-test-a.ts', 40);
+        moveCaret(again, 3);
+        await waitFor(atRest, 'back with the editor');
+      });
+    });
+
+    test('changing the coat changes the picture, live', async () => {
+      const editor = await openCode('meowter-test-a.ts', 30);
+      moveCaret(editor, 8);
+      await withCursorCat('orange', async () => {
+        await waitFor(atRest, 'cat at rest');
+        const orange = api.getCursorCatState();
+        assert.ok((orange.svg as string).includes(coatVars('orange').split(';')[0]));
+        const cfg = vscode.workspace.getConfiguration('meowter');
+        for (const coat of ['siamese', 'black']) {
+          await cfg.update('companionCoat', coat, vscode.ConfigurationTarget.Global);
+          await waitFor(() => api.getCursorCatState().coat === coat && api.getCursorCatState().svg !== orange.svg, `the ${coat} cat`);
+          const state = api.getCursorCatState();
+          assert.ok((state.svg as string).includes(coatVars(coat).split(';')[0]), `${coat} colours in the picture`);
+          assert.strictEqual(state.line, 8, 'same spot');
+          assert.strictEqual(state.hopping, false, 'no hop for a new coat');
+        }
+      });
+    });
+
+    test('disabling it removes the cat and every decoration it made', async () => {
+      const editor = await openCode('meowter-test-a.ts', 30);
+      moveCaret(editor, 8);
+      await withCursorCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest');
+        moveCaret(editor, 14);
+        await waitFor(() => api.getCursorCatState().line === 14, 'moved');
+        await vscode.workspace.getConfiguration('meowter').update('cursorCat', false, vscode.ConfigurationTarget.Global);
+        await waitFor(() => !api.getCursorCatState().visible, 'the cat is gone');
+        const state = api.getCursorCatState();
+        assert.strictEqual(state.enabled, false);
+        assert.strictEqual(state.line, undefined);
+        assert.strictEqual(state.svg, undefined);
+        assert.strictEqual(state.typesCreated, state.typesDisposed, 'nothing leaks');
+      });
+    });
+
+    test('swapping pictures never shows a second cat beside the first and never leaves a frame without one (real DOM, every frame)', async function () {
+      requireFocusedWindow(this);
+      const editor = await openCode('meowter-test-a.ts', 60);
+      moveCaret(editor, 5);
+      await withCursorCat('orange', async () => {
+        await waitFor(atRest, 'cat at rest');
+        await new Promise((r) => setTimeout(r, 500));
+        const sameSpot = (frames: Array<{ at: string[] }>, what: string): void => {
+          assert.ok(frames.length > 10, `${what}: sampled ${frames.length} frames`);
+          for (const f of frames) {
+            assert.ok(f.at.length >= 1, `${what}: a frame with no cat: ${JSON.stringify(frames.filter((x) => x.at.length !== 1).slice(0, 5))}`);
+            assert.ok(f.at.every((p) => p === f.at[0]), `${what}: two cats side by side: ${JSON.stringify(f)}`);
+          }
+        };
+        // The hop ends: the picture is replaced by the still one in the same spot.
+        moveCaret(editor, 6);
+        await waitFor(() => api.getCursorCatState().hopping, 'hop started');
+        await new Promise((r) => setTimeout(r, 150));
+        const hopEnd = await sampleFrames(async () => {
+          await waitFor(atRest, 'the hop is over', 5000);
+          await new Promise((r) => setTimeout(r, 300));
+        });
+        if (hopEnd === undefined) {
+          console.log('DevTools endpoint not available; skipping the DOM sampling');
+          return;
+        }
+        sameSpot(hopEnd, 'hop end');
+        // A new coat replaces the picture in the same spot.
+        const coatChange = await sampleFrames(async () => {
+          await vscode.workspace.getConfiguration('meowter').update('companionCoat', 'grey', vscode.ConfigurationTarget.Global);
+          await waitFor(() => api.getCursorCatState().coat === 'grey', 'grey coat');
+          await new Promise((r) => setTimeout(r, 400));
+        });
+        sameSpot(coatChange ?? [], 'coat change');
+        // Another line: the old cat stays until the hop's first picture is there, so one cat is always showing.
+        const lineChange = await sampleFrames(async () => {
+          moveCaret(editor, 9);
+          await waitFor(() => api.getCursorCatState().line === 9, 'moved');
+          await new Promise((r) => setTimeout(r, 400));
+        });
+        assert.ok(lineChange && lineChange.length > 10);
+        for (const f of lineChange ?? []) {
+          assert.ok(f.at.length >= 1 && f.at.length <= 2, `line change: ${JSON.stringify(f)}`);
+        }
+        assert.strictEqual(lineChange?.[lineChange.length - 1].at.length, 1, 'one cat once it has settled');
+        assert.ok((lineChange ?? []).filter((f) => f.at.length === 2).length <= 12, 'the two only overlap for a few frames');
+      });
+    });
+
+    test('in the real editor the cat sits right after the end of the line, on the baseline, and moves no text', async function () {
+      requireFocusedWindow(this);
+      const editor = await openCode('meowter-test-a.ts', 40);
+      moveCaret(editor, 5);
+      await withCursorCat(undefined, async () => {
+        await waitFor(atRest, 'cat at rest');
+        await new Promise((r) => setTimeout(r, 600));
+        const cats = await measureCats();
+        if (cats === undefined) {
+          console.log('DevTools endpoint not available; skipping the DOM measurement');
+          return;
+        }
+        assert.strictEqual(cats.length, 1, `one cat in the DOM: ${JSON.stringify(cats)}`);
+        const cat = cats[0];
+        const gap = cat.x - cat.textRight;
+        assert.ok(gap >= 0 && gap <= 12, `the cat starts just after the text (gap ${gap}px): ${JSON.stringify(cat)}`);
+        assert.strictEqual(cat.pe, 'none');
+        const cfg = vscode.workspace.getConfiguration('editor');
+        const lh = computeLineHeight(cfg.get<number>('fontSize', 14), cfg.get<number>('lineHeight', 0), process.platform === 'darwin');
+        assert.strictEqual(cat.lineH, lh, 'the line is as tall as without the cat');
+      });
     });
   });
 });

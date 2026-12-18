@@ -1,0 +1,32 @@
+/**
+ * Settings and rules shared by the small "companion" cats that keep you company while you work (the cat at the end
+ * of your cursor line today, a gutter cat later), as opposed to the big cats of a break. Pure (no vscode, no DOM).
+ */
+import { coatVars, COATS } from './catArt';
+
+/** Keep in step with the `meowter.companionCoat` enum and default in package.json (a unit test checks it). */
+export const COMPANION_COAT_IDS: readonly string[] = COATS.map((c) => c.id);
+export const DEFAULT_COMPANION_COAT = 'orange';
+
+/** The coat id from the `meowter.companionCoat` setting value; anything that is not one of the coats is the default. */
+export function normalizeCompanionCoat(value: unknown): string {
+  return typeof value === 'string' && COMPANION_COAT_IDS.includes(value) ? value : DEFAULT_COMPANION_COAT;
+}
+
+/** The `meowter.cursorCat` setting value: only a real `true` switches the cat on (off by default). */
+export function parseCursorCat(value: unknown): boolean {
+  return value === true;
+}
+
+/**
+ * Whether a companion cat is drawn: the setting is on and no break is running (the big cats are out, so the small
+ * one steps aside, and comes back when the break ends).
+ */
+export function companionVisible(enabled: boolean, breakActive: boolean): boolean {
+  return enabled && !breakActive;
+}
+
+/** CSS variables that paint a sprite in the companion coat (put them on an ancestor of the sprite's paths). */
+export function companionCoatVars(coat: unknown): string {
+  return coatVars(normalizeCompanionCoat(coat));
+}

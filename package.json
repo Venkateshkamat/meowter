@@ -148,6 +148,36 @@
             }
           },
           "markdownDescription": "Which movement styles the cats use. The cats of a break are dealt out to the enabled styles in turn (Wanderer, Climber, Bouncer, Yarn chaser, Fighters), so with few cats each style gets one first. Fighters always take two cats at a time (a pair fights). If every style is switched off, all cats are Wanderers."
+        },
+        "meowter.cursorCat": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show a small cat that sits at the end of the line your text cursor is on."
+        },
+        "meowter.companionCoat": {
+          "type": "string",
+          "enum": [
+            "orange",
+            "grey",
+            "black",
+            "white",
+            "calico",
+            "tuxedo",
+            "brown",
+            "siamese"
+          ],
+          "enumItemLabels": [
+            "Orange tabby",
+            "Grey tabby",
+            "Black",
+            "White",
+            "Calico",
+            "Tuxedo",
+            "Brown",
+            "Siamese"
+          ],
+          "default": "orange",
+          "description": "Coat of the small cats that keep you company (the cursor cat)."
         }
       }
     },

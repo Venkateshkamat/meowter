@@ -38,12 +38,15 @@ Cats are dealt out to the enabled styles in turn, so the default 6 cats are one 
 | `meowter.idleThresholdMinutes` | 5 | Minutes without input after which time stops counting. |
 | `meowter.catCount` | 6 | Cats in each window (2 to 30), shared out over its visible editors. |
 | `meowter.styles` | all on | Turn each style on or off: `wanderer`, `climber`, `bouncer`, `yarnChaser`, `fighters`. |
+| `meowter.cursorCat` | off | Show a small cat that sits at the end of the line your text cursor is on. It hops when the cursor moves to another line, and steps aside during a break. |
+| `meowter.companionCoat` | `orange` | Coat of the small cats that keep you company (the cursor cat): `orange`, `grey`, `black`, `white`, `calico`, `tuxedo`, `brown` or `siamese`. |
 
 Command: **Meowter: Set Break Interval**.
 
 ## Known limitations
 
 - Cats move with the text when you scroll sideways.
+- The cursor cat sits just after the last character, so at the end of a long line that is not wrapped it can be partly under the scrollbar when the editor first scrolls to the cursor; scroll right a little to bring all of it into view.
 - Very long lines can make the cats' area narrower than the editor (not with word wrap on).
 - When you scroll fast, the cats can vanish for a moment until they catch up with the new lines.
 
