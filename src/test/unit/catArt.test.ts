@@ -1,7 +1,16 @@
 import * as assert from 'assert';
+import { APPROVED_BECKON_ANIMATION, APPROVED_BECKON_FRAMES, MOCKUP_NAMES } from './beckonApproved';
 import {
   ANIMATIONS,
   ANIM_NAMES,
+  BECKON_FPS,
+  BECKON_FRAMES,
+  BECKON_SCENE_FRAMES,
+  BECKON_SCENE_SECONDS,
+  BECKON_SECONDS,
+  BECKON_WAVES,
+  isBeckonFront,
+  needsLuckyStyle,
   buildCatSvg,
   buildYarnSvg,
   colorFor,
@@ -548,5 +557,158 @@ describe('catArt scene building blocks', () => {
       assert.strictEqual(SCENE_TICK_HZ % SCENE_FPS[name], 0, `${name} scene fps ${SCENE_FPS[name]}`);
       assert.ok(SCENE_FPS[name] <= ANIMATIONS[name].fps * 2 && SCENE_FPS[name] >= 1);
     }
+  });
+});
+
+describe('the beckon (a wanderer turns lucky gold and beckons)', () => {
+  const FRAMES = ['beckonTurn', 'beckonSit', 'beckonSitGold', 'beckonSitFlash', 'beckonRest', 'beckon0', 'beckon1', 'beckon2'];
+  const GOLD_FRAMES = ['beckonSitGold', 'beckonSitFlash', 'beckonRest', 'beckon0', 'beckon1', 'beckon2'];
+  // What a gold frame is made of: the outline (the coat's own), the golds and the red of the collar, and the koban ink.
+  const GOLD_ONLY = new Set('ojGHIRj');
+
+  it('draws exactly the frames approved on the mockup page: style G, soft curve, lucky gold', () => {
+    assert.deepStrictEqual(Object.keys(APPROVED_BECKON_FRAMES).sort(), [...FRAMES].sort());
+    for (const name of FRAMES) {
+      assert.deepStrictEqual([...frameGrid(name)], [...APPROVED_BECKON_FRAMES[name]], `${name} is pixel for pixel the approved frame`);
+    }
+  });
+
+  it('plays the approved sequence: walk, stand, sit, turn, flash, gold, three beckons, and back to its own coat', () => {
+    const approved = APPROVED_BECKON_ANIMATION;
+    assert.strictEqual(approved.fps, 5);
+    const walk = approved.frames.slice(0, 8);
+    assert.deepStrictEqual(walk, ['walk0', 'walk1', 'walk2', 'walk3', 'walk0', 'walk1', 'walk2', 'walk3']);
+    assert.deepStrictEqual(approved.frames.slice(-8), walk);
+    const middle = approved.frames.slice(8, -8).map((f) => MOCKUP_NAMES[f]);
+    assert.deepStrictEqual([...BECKON_FRAMES], middle, 'the beckon is the approved frames in the approved order');
+    assert.strictEqual(BECKON_FRAMES.length, 26);
+    assert.strictEqual(BECKON_FPS, approved.fps);
+    assert.ok(Math.abs(BECKON_SECONDS - 26 / 5) < 1e-9);
+    assert.strictEqual(BECKON_WAVES, 3);
+    assert.deepStrictEqual(
+      [...BECKON_FRAMES],
+      [
+        'standA', 'sitA', 'beckonTurn', 'beckonSit', 'beckonSitFlash', 'beckonSitGold', 'beckonRest',
+        'beckon0', 'beckon1', 'beckon2', 'beckon1',
+        'beckon0', 'beckon1', 'beckon2', 'beckon1',
+        'beckon0', 'beckon1', 'beckon2', 'beckon1',
+        'beckonRest', 'beckonSitGold', 'beckonSitFlash', 'beckonSit', 'beckonTurn', 'sitA', 'standA'
+      ]
+    );
+  });
+
+  it('is the cat in its own coat before the gold and after it: the first and the last frames match', () => {
+    const f = [...BECKON_FRAMES];
+    assert.deepStrictEqual(f.slice(0, 7), f.slice(-7).reverse(), 'the way in, reversed, is the way out');
+    const own = f.slice(0, 4);
+    const sparkle = f.indexOf('beckonSitFlash');
+    assert.ok(!f.slice(0, sparkle).some((n) => GOLD_FRAMES.includes(n)), 'no gold before the flash');
+    assert.ok(!f.slice(f.lastIndexOf('beckonSitFlash') + 1).some((n) => GOLD_FRAMES.includes(n)), 'no gold after the second flash');
+    assert.deepStrictEqual(own, ['standA', 'sitA', 'beckonTurn', 'beckonSit']);
+    // the three beckons are the only frames with the paw raised
+    assert.strictEqual(f.filter((n) => n === 'beckon0').length, BECKON_WAVES);
+  });
+
+  it('shows the cat in its own colours (every coat) and then in the same gold on every coat', () => {
+    const colours = (frame: string, coat: (typeof COATS)[number]): string[] => [...frameGrid(frame).join('')].map((ch) => colorFor(coat, ch) ?? '.');
+    for (const name of GOLD_FRAMES) {
+      const chars = new Set(frameGrid(name).join('').replace(/\./g, ''));
+      for (const ch of chars) assert.ok(GOLD_ONLY.has(ch), `${name}: ${ch} is not a gold-frame character`);
+      for (const coat of COATS) {
+        const own = colours(name, coat);
+        const orange = colours(name, COATS[0]);
+        // everything but the outline is the same gold whatever the coat
+        const grid = [...frameGrid(name).join('')];
+        assert.deepStrictEqual(own.filter((_, i) => grid[i] !== 'o'), orange.filter((_, i) => grid[i] !== 'o'), `${name} on ${coat.id}`);
+      }
+    }
+    // in its own coat the front sit really is the coat (and not gold)
+    for (const coat of COATS) {
+      const own = new Set(colours('beckonSit', coat));
+      assert.ok(own.has(coat.base) && own.has(coat.outline), `${coat.id}: its coat and its outline`);
+      assert.ok(own.has('#e5484d'), `${coat.id}: red collar`);
+    }
+    // ...the only gold on it is the bell (4 x 3 pixels under the chin), plus the koban ink-free outline
+    for (const [x, y, ch] of painted(frameGrid('beckonSit'))) {
+      if ('jGH'.includes(ch)) assert.ok(x >= 11 && x <= 14 && y >= 20 && y <= 22, `gold at ${x},${y} outside the bell`);
+    }
+    assert.ok(painted(frameGrid('beckon0')).filter((p) => 'jGH'.includes(p[2])).length > 250, 'the gold cat is gold all over');
+    for (const coat of COATS) {
+      const gold = new Set(colours('beckon0', coat));
+      assert.ok(gold.has('#ffd23f') && gold.has('#c8941a') && gold.has('#fff0a8') && gold.has(coat.outline));
+      assert.ok(!gold.has(coat.base) || coat.base === '#ffd23f', `${coat.id}: the coat colour is gone in gold`);
+    }
+  });
+
+  it('has the sparkles only in the flash, the paw up, folding and folded in the three beckon frames', () => {
+    const count = (name: string, ch: string): number => frameGrid(name).join('').split(ch).length - 1;
+    assert.strictEqual(new Set(['beckonSitGold', 'beckonSitFlash'].map((n) => frameGrid(n).join(''))).size, 2);
+    // three twinkles of five pixels (a plus) around the cat, over the plain gold sit
+    let extra = 0;
+    frameGrid('beckonSitFlash').forEach((row, y) => {
+      for (let x = 0; x < row.length; x++) if (row[x] !== frameGrid('beckonSitGold')[y][x]) extra++;
+    });
+    assert.ok(extra >= 12 && extra <= 15, `three plus-shaped sparkles (${extra} pixels)`);
+    assert.strictEqual(new Set(['beckon0', 'beckon1', 'beckon2'].map((n) => frameGrid(n).join(''))).size, 3, 'three different paw poses');
+    for (const n of ['beckon0', 'beckon1', 'beckon2']) assert.ok(count(n, 'R') > 0, `${n}: red collar`);
+    // the koban of the other paw
+    assert.ok(count('beckon0', 'I') > 0);
+  });
+
+  it('keeps every frame inside the sprite box, the feet on the floor and nothing floating (the existing checks run on them too)', () => {
+    for (const name of FRAMES) {
+      const px = painted(frameGrid(name));
+      assert.strictEqual(Math.max(...px.map((p) => p[1])), FEET_ROWS - 1, `${name} stands on the floor`);
+      assert.ok(Math.min(...px.map((p) => p[0])) >= CONTENT_MIN_COL && Math.max(...px.map((p) => p[0])) <= CONTENT_MAX_COL, name);
+    }
+  });
+
+  it('never mirrors the frames that face front', () => {
+    for (const name of FRAMES) assert.strictEqual(isBeckonFront(name), name !== 'beckonTurn', name);
+    for (const name of ['standA', 'sitA', 'walk0', 'swipe0']) assert.strictEqual(isBeckonFront(name), false, name);
+  });
+
+  it('plays on the 8 Hz scene clock as close to 5 fps as it allows: 4 fps on the way in and out, 5.3 fps for the beckons', () => {
+    assert.strictEqual(SCENE_TICK_HZ, 8);
+    const ticks = [...BECKON_SCENE_FRAMES];
+    assert.strictEqual(ticks.length, 46);
+    assert.strictEqual(BECKON_SCENE_SECONDS, 46 / 8);
+    // every frame of the sequence appears, in order, for one or two ticks
+    const runs: Array<[string, number]> = [];
+    for (const t of ticks) {
+      if (runs.length && runs[runs.length - 1][0] === t) runs[runs.length - 1][1]++;
+      else runs.push([t, 1]);
+    }
+    assert.deepStrictEqual(runs.map((r) => r[0]), [...BECKON_FRAMES]);
+    assert.deepStrictEqual(runs.map((r) => r[1]), [
+      2, 2, 2, 2, 2, 2, 2,
+      2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1,
+      2, 2, 2, 2, 2, 2, 2
+    ]);
+    // a beckon (up, folding, folded, folding) takes 6 ticks = 0.75 s, against 0.8 s at exactly 5 fps
+    const wave = runs.slice(7, 11).reduce((n, r) => n + r[1], 0);
+    assert.strictEqual(wave, 6);
+    assert.ok(Math.abs(4 / (wave / SCENE_TICK_HZ) - 5.33) < 0.01);
+    assert.ok(Math.abs(4 / 5 - wave / SCENE_TICK_HZ) < 0.06, 'within 0.05 s of a beckon at 5 fps');
+  });
+
+  it('is not one of the looping animations (it plays once), and every frame it uses exists', () => {
+    assert.ok(!(ANIM_NAMES as string[]).includes('beckon'));
+    const names = new Set(frameNames());
+    for (const f of BECKON_FRAMES) assert.ok(names.has(f), f);
+    for (const f of BECKON_SCENE_FRAMES) assert.ok(names.has(f), f);
+  });
+
+  it('declares the gold colours only in scenes that show the lucky cat, as fixed colours (the other scenes stay as they were)', () => {
+    assert.ok(!sceneStyle().includes('.cG{') && !sceneStyle().includes('.cR{'));
+    assert.strictEqual(sceneStyle(false), sceneStyle());
+    const lucky = sceneStyle(true);
+    for (const [ch, col] of [['R', '#e5484d'], ['G', '#c8941a'], ['H', '#fff0a8'], ['I', '#5e3b20']]) {
+      assert.ok(lucky.includes(`.c${ch}{fill:${col}}`), ch);
+      assert.ok(!coatVars('orange').includes(`--${ch}:`), `${ch} is not a per-cat colour`);
+      for (const coat of COATS) assert.strictEqual(colorFor(coat, ch), col, `${ch} is the same for ${coat.id}`);
+    }
+    for (const f of FRAMES) assert.ok(needsLuckyStyle(f), `${f} has the red collar at least`);
+    for (const f of ['standA', 'sitA', 'walk0', 'swipe1', 'fight2', 'chase1']) assert.strictEqual(needsLuckyStyle(f), false, f);
   });
 });

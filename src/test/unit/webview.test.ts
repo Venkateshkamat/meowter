@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
 import { pairBand } from '../../catStyles';
-import { COATS, CONTENT_MAX_COL, CONTENT_MIN_COL, FEET_ROWS, FRAME_SIZE, frameNames, frameRgba } from '../../catArt';
+import { BECKON_FPS, BECKON_FRAMES, BECKON_SECONDS, COATS, CONTENT_MAX_COL, CONTENT_MIN_COL, FEET_ROWS, FRAME_SIZE, frameNames, frameRgba, isBeckonFront } from '../../catArt';
 import { VISITOR_ACTIONS, VISITOR_ANIMATIONS, visitorFrameNames, visitorRgba } from '../../visitorArt';
 
 interface FakeEl {
@@ -49,6 +49,8 @@ interface BootOpts {
   styles?: string;
   /** The page of a break that brings the visitor (data-visitor="1"). */
   visitor?: boolean;
+  /** Tests only: every wanderer beckons as its first move (data-beckon="1"). */
+  beckon?: boolean;
 }
 
 /** A checksum of pixel data, to tell which sprite frame an element is showing. */
@@ -123,6 +125,7 @@ function boot(width: number, height: number, catCount: number, opts: BootOpts = 
   body.dataset.catCount = String(catCount);
   if (opts.styles !== undefined) body.dataset.styles = opts.styles;
   if (opts.visitor) body.dataset.visitor = '1';
+  if (opts.beckon) body.dataset.beckon = '1';
   const math = Object.create(Math) as Math;
   math.random = seeded(42);
   const win = {
@@ -657,6 +660,169 @@ describe('bundled webview script', () => {
       const onFloor = b.cats.filter((c) => b.pos(c)!.y === Math.round(floor));
       assert.ok(onFloor.length >= 3, `grounded cats sit on the new floor (${onFloor.length})`);
       assert.ok(b.cats.every((c) => b.pos(c)!.y <= floor + 1));
+    });
+  });
+
+  describe('wanderers beckon (fallback cat tab)', () => {
+    const W = 1000;
+    const H = 700;
+    /** Every frame of the cats (all coats), by checksum -> frame name. */
+    const nameOf = new Map<string, string>();
+    for (const name of frameNames()) for (const c of frameChecksums(name)) nameOf.set(c, name);
+    const beckonOnly = frameChecksums('beckonTurn', 'beckonSit', 'beckonSitGold', 'beckonSitFlash', 'beckonRest', 'beckon0', 'beckon1', 'beckon2');
+
+    /** Plays `seconds` of a forced tab, noting for the first cat every change of frame (name, frame number it started on) and its transform. */
+    function watch(seconds: number, opts: BootOpts, count = 1) {
+      const b = boot(W, H, count, { styles: 'wanderer', beckon: true, ...opts });
+      const log: Array<Array<{ name: string; at: number; x: number; y: number; dir: number }>> = b.cats.map(() => []);
+      const frames = Math.round(seconds * 60);
+      for (let i = 0; i < frames; i++) {
+        b.advance(1 / 60);
+        b.cats.forEach((c, k) => {
+          const name = nameOf.get(c.current) ?? '?';
+          const p = b.pos(c)!;
+          const last = log[k][log[k].length - 1];
+          if (name !== '?' && (!last || last.name !== name)) log[k].push({ name, at: i, x: p.x, y: p.y, dir: p.dir });
+          else if (name !== '?' && last) {
+            // (keep the latest position of this frame to see whether the cat moves while it is shown)
+            last.x = last.x === p.x ? last.x : NaN;
+          }
+        });
+      }
+      return { ...b, log };
+    }
+
+    it('says so when a cat starts to beckon: one message each, for the cats that beckon', () => {
+      const b = watch(14, {}, 3);
+      assert.strictEqual(b.errors.length, 0, JSON.stringify(b.errors));
+      const msgs = b.posted.filter((m) => m.type === 'beckon');
+      assert.strictEqual(msgs.length, 3, 'every wanderer beckons once as its first move');
+      assert.strictEqual(b.posted.filter((m) => m.type === 'ready').length, 1);
+      assert.strictEqual(b.posted[0].type, 'ready', 'ready first');
+    });
+
+    it('walks up, then plays the approved sequence at 5 fps: own coat, gold flash, three beckons, own coat again', () => {
+      const b = watch(14, {}, 2);
+      for (const log of b.log) {
+        const names = log.map((l) => l.name);
+        // the beckon sequence appears in one piece (no frame of another pose in the middle)
+        const at = names.findIndex((n, i) => n === 'standA' && names[i + 1] === 'sitA' && names[i + 2] === 'beckonTurn');
+        assert.ok(at > 0, `a beckon starts after the stroll (${names.slice(0, 12)})`);
+        assert.ok(names.slice(0, at).some((n) => n.startsWith('walk')), 'it walked up first');
+        assert.deepStrictEqual(names.slice(at, at + BECKON_FRAMES.length), [...BECKON_FRAMES]);
+        // 5 frames per second: every frame is on for 12 of the 60 frames a second (give or take one)
+        for (let i = at; i < at + BECKON_FRAMES.length - 1; i++) {
+          const len = log[i + 1].at - log[i].at;
+          assert.ok(len >= 11 && len <= 13, `${log[i].name} #${i - at} is on for ${len} frames`);
+        }
+        const whole = log[at + BECKON_FRAMES.length].at - log[at].at;
+        assert.ok(Math.abs(whole / 60 - BECKON_SECONDS) < 0.1, `the sequence takes ${whole / 60} s, not ${BECKON_SECONDS}`);
+        assert.strictEqual(BECKON_FPS, 5);
+        // the cat's own coat before (the sit up) and after it: the same pictures
+        assert.strictEqual(log[at + 3].name, 'beckonSit');
+        assert.strictEqual(log[at + BECKON_FRAMES.length - 4].name, 'beckonSit');
+      }
+    });
+
+    it('stands still on the floor while it beckons, facing front (the front frames are never mirrored)', () => {
+      const b = watch(14, {}, 2);
+      const scale = parseInt(b.cats[0].style.width, 10) / FRAME_SIZE;
+      for (const log of b.log) {
+        const at = log.findIndex((l, i) => l.name === 'standA' && log[i + 1]?.name === 'sitA' && log[i + 2]?.name === 'beckonTurn');
+        const seq = log.slice(at, at + BECKON_FRAMES.length);
+        assert.ok(seq.every((l) => l.y === Math.round(H - FEET_ROWS * scale)), 'on the floor');
+        assert.ok(seq.every((l) => !Number.isNaN(l.x)), 'it does not move while a frame is shown');
+        assert.strictEqual(new Set(seq.map((l) => l.x)).size, 1, 'on one spot for the whole sequence');
+        for (const l of seq) if (isBeckonFront(l.name)) assert.strictEqual(l.dir, 1, `${l.name} is not mirrored`);
+        const side = seq.filter((l) => !isBeckonFront(l.name) && l.name !== 'beckonTurn');
+        assert.strictEqual(new Set(side.map((l) => l.dir)).size, 1, 'the side sit faces the way it walked');
+      }
+    });
+
+    it('goes back to normal afterwards: the cat walks, sits and plays again, and does not beckon again at once', () => {
+      const b = watch(40, {}, 2);
+      for (const log of b.log) {
+        const at = log.findIndex((l, i) => l.name === 'standA' && log[i + 1]?.name === 'sitA' && log[i + 2]?.name === 'beckonTurn');
+        const after = log.slice(at + BECKON_FRAMES.length).map((l) => l.name);
+        assert.ok(after.length >= 10, 'goes on doing things');
+        assert.ok(after.some((n) => /^(walk|run|sleep|sit|stand|lie|swipe|jump)/.test(n)), `ordinary frames again (${after.slice(0, 8)})`);
+      }
+      assert.strictEqual(b.errors.length, 0);
+    });
+
+    it('only the first move is forced: after that the cats choose by weight', () => {
+      const forced = watch(120, {}, 4);
+      const beckons = forced.posted.filter((m) => m.type === 'beckon').length;
+      assert.ok(beckons >= 4 && beckons <= 4 + 4 * 4, `${beckons} beckons by 4 cats in two minutes`);
+    });
+
+    it('beckons now and then without being forced: about once in two minutes for each wanderer', function () {
+      this.timeout(60000);
+      const cats = 10;
+      const minutes = 10;
+      const b = boot(W, H, cats, { styles: 'wanderer' });
+      b.advance(minutes * 60);
+      assert.strictEqual(b.errors.length, 0);
+      const beckons = b.posted.filter((m) => m.type === 'beckon').length;
+      const perCatMinute = beckons / cats / minutes;
+      assert.ok(perCatMinute > 0.2 && perCatMinute < 1.2, `${perCatMinute.toFixed(2)} beckons per cat and minute (${beckons})`);
+      // the sequence was really drawn
+      let drawn = 0;
+      for (const c of b.cats) for (const h of c.shown) if (beckonOnly.has(h)) drawn++;
+      assert.ok(drawn >= 10, 'the beckon frames were drawn');
+    });
+
+    it('only wanderers beckon: no other style, not even forced, and never a fighting pair', function () {
+      this.timeout(60000);
+      for (const styles of ['climber', 'bouncer', 'yarnChaser', 'climber,bouncer,yarnChaser', 'fighters']) {
+        const b = boot(W, H, styles === 'fighters' ? 4 : 6, { styles, beckon: true });
+        b.advance(180);
+        assert.strictEqual(b.posted.filter((m) => m.type === 'beckon').length, 0, styles);
+        for (const c of b.cats) for (const h of c.shown) assert.ok(!beckonOnly.has(h), `${styles}: a beckon frame`);
+      }
+    });
+
+    it('a lone fighter (an odd one out) wanders and so may beckon', () => {
+      const b = boot(W, H, 3, { styles: 'fighters', beckon: true });
+      b.advance(14);
+      assert.deepStrictEqual(Array.from(b.posted[0].styles ?? []), ['fighters', 'fighters', 'wanderer']);
+      assert.strictEqual(b.posted.filter((m) => m.type === 'beckon').length, 1);
+      const shown = b.cats[2].shown;
+      assert.ok([...shown].some((h) => beckonOnly.has(h)));
+      for (const c of b.cats.slice(0, 2)) for (const h of c.shown) assert.ok(!beckonOnly.has(h));
+    });
+
+    it('is not forced when the page does not say so', () => {
+      const b = boot(W, H, 4, { styles: 'wanderer' });
+      b.advance(6);
+      assert.strictEqual(b.posted.filter((m) => m.type === 'beckon').length, 0);
+    });
+
+    it('survives a resize in the middle of a beckon', () => {
+      const b = boot(W, H, 2, { styles: 'wanderer', beckon: true });
+      for (let i = 0; i < 60 * 8; i++) {
+        b.advance(1 / 60);
+        if (b.posted.some((m) => m.type === 'beckon') && b.cats.some((c) => beckonOnly.has(c.current))) break;
+      }
+      assert.ok(b.cats.some((c) => beckonOnly.has(c.current)), 'a cat is beckoning');
+      b.resize(700, 400);
+      const scale = parseInt(b.cats[0].style.width, 10) / FRAME_SIZE;
+      for (const c of b.cats) assert.ok(b.pos(c)!.y <= 400 - FEET_ROWS * scale + 1);
+      b.advance(15);
+      assert.strictEqual(b.errors.length, 0);
+    });
+
+    it('survives a drawing error in the middle of a beckon and goes on', () => {
+      const b = boot(W, H, 1, { styles: 'wanderer', beckon: true });
+      for (let i = 0; i < 60 * 8 && !beckonOnly.has(b.cats[0].current); i++) b.advance(1 / 60);
+      assert.ok(beckonOnly.has(b.cats[0].current));
+      b.cats[0].throwOnPut = true;
+      b.advance(15);
+      b.cats[0].throwOnPut = false;
+      const puts = b.cats[0].puts;
+      b.advance(10);
+      assert.ok(b.cats[0].puts > puts);
+      assert.strictEqual(b.errors.length, 1, 'the error is logged once');
     });
   });
   describe('the visitor page (a break that brings the visitor instead of the cats)', () => {

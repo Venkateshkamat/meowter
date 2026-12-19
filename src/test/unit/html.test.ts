@@ -43,6 +43,12 @@ describe('buildBreakHtml', () => {
     assert.ok(visitor.includes('data-visitor="1"'));
     assert.ok(visitor.includes('data-cat-count="12"'), 'the settings still travel with the page');
   });
+  it('says nothing about beckoning unless a test asks for it', () => {
+    assert.ok(!html.includes('data-beckon'));
+    const forced = buildBreakHtml({ cspSource: 'vscode-resource:', nonce, scriptUri: 'x.js', styleUri: 'x.css', catCount: 12, styles: ['wanderer'], beckon: true });
+    assert.ok(forced.includes('data-beckon="1"'));
+    assert.ok(!buildBreakHtml({ cspSource: 'vscode-resource:', nonce, scriptUri: 'x.js', styleUri: 'x.css', catCount: 12, styles: ['wanderer'], beckon: false }).includes('data-beckon'));
+  });
   it('generates distinct nonces', () => {
     assert.notStrictEqual(makeNonce(), makeNonce());
   });

@@ -229,6 +229,7 @@ suite('Meowter extension', () => {
 
   teardown(async () => {
     api.forceVisitor(false);
+    api.forceBeckon(undefined);
     await api.pause();
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     for (const f of fs.readdirSync(workspaceDir())) {
@@ -240,6 +241,7 @@ suite('Meowter extension', () => {
 
   suiteTeardown(async () => {
     api.forceVisitor(undefined);
+    api.forceBeckon(undefined);
     await api.pause();
     api.setNotifier(undefined);
   });
@@ -1405,6 +1407,149 @@ suite('Meowter extension', () => {
           assert.ok(Object.values(VISITOR_PALETTE).includes(colour), `${colour} is in the animal's palette`);
         }
       }
+    });
+  });
+
+  suite('a wanderer beckons', () => {
+    /** The wanderers beckoned as their first move: forced for a test (the test API is the only way to do it). */
+    test('over the code the wanderer of the scene beckons (forced), and the cats are the same as in any break', async () => {
+      await openCode('meowter-test-a.ts', 80);
+      api.forceBeckon(true);
+      await api.startBreakNow();
+      assert.strictEqual(api.getBreakMode(), 'overlay');
+      await waitFor(() => api.getOverlayState().editors.length === 1, 'the editor is decorated');
+      const info = api.getOverlayState().editors[0];
+      assert.deepStrictEqual(info.styles, ['wanderer', 'climber', 'bouncer', 'yarnChaser', 'fighters', 'fighters'], 'the cats are the settings\'');
+      assert.strictEqual(info.cats, 6);
+      // (forced: the first move of the wanderer; its loop may hold one more by chance, and the seed is the clock's)
+      assert.ok(info.beckons >= 1 && info.beckons <= 4, `the one wanderer beckons (${info.beckons})`);
+      assert.strictEqual(info.visitors, 0);
+      await api.pause();
+      await waitFor(() => !api.getOverlayState().active, 'the cats are gone');
+      const after = api.getOverlayState();
+      assert.strictEqual(after.typesCreated, after.typesDisposed, 'every decoration type was disposed');
+    });
+
+    test('over the code every editor gets its own wanderer, and each one beckons', async () => {
+      await openCode('meowter-test-a.ts', 80);
+      await openCode('meowter-test-b.ts', 80, vscode.ViewColumn.Beside);
+      const cfg = vscode.workspace.getConfiguration('meowter');
+      await cfg.update('catCount', 12, vscode.ConfigurationTarget.Global);
+      try {
+        api.forceBeckon(true);
+        await api.startBreakNow();
+        await waitFor(() => api.getOverlayState().editors.length === 2, 'both editors decorated');
+        for (const e of api.getOverlayState().editors) {
+          // (a Fighter without its partner wanders, so it beckons too)
+          let wandering = 0;
+          for (let i = 0; i < e.styles.length; i++) {
+            if (e.styles[i] === 'fighters' && e.styles[i + 1] === 'fighters') i++;
+            else if (e.styles[i] === 'wanderer' || e.styles[i] === 'fighters') wandering++;
+          }
+          assert.ok(wandering >= 1);
+          assert.ok(e.beckons >= wandering, `at least one beckon for every cat that wanders (${e.beckons} for ${wandering} in ${e.styles})`);
+        }
+      } finally {
+        await cfg.update('catCount', undefined, vscode.ConfigurationTarget.Global);
+      }
+    });
+
+    test('over the code nothing else beckons: with the wanderers off there is no beckon, even forced', async () => {
+      await openCode('meowter-test-a.ts', 80);
+      api.forceBeckon(true);
+      await withStyles({ wanderer: false, fighters: false }, async () => {
+        await api.startBreakNow();
+        await waitFor(() => api.getOverlayState().editors.length === 1, 'decorated');
+        const info = api.getOverlayState().editors[0];
+        assert.ok(info.styles.length > 0 && !info.styles.includes('wanderer'));
+        assert.strictEqual(info.beckons, 0);
+      });
+    });
+
+    test('a normal break is not forced: the scene is planned by the real odds (some wanderers beckon in their cycle, most do not)', async () => {
+      await openCode('meowter-test-a.ts', 80);
+      const seen = new Set<number>();
+      // (a break plans its scene from a new seed: breaks are started until both outcomes have been seen)
+      for (let i = 0; i < 60 && !(seen.has(0) && [...seen].some((n) => n > 0)); i++) {
+        await api.startBreakNow();
+        await waitFor(() => api.getOverlayState().editors.length === 1, 'decorated');
+        const n = api.getOverlayState().editors[0].beckons;
+        assert.ok(n >= 0 && n <= 4, `${n} beckons from one wanderer`);
+        seen.add(n);
+        await api.pause();
+        await waitFor(() => !api.getOverlayState().active, 'cleared');
+      }
+      assert.ok(seen.has(0) && [...seen].some((n) => n > 0), `both happen (${[...seen]})`);
+    });
+
+    test('over the code the real DOM shows the lucky cat: the gold frames and the colours are in the picture, and the picture is valid', async function () {
+      requireFocusedWindow(this);
+      await openCode('meowter-test-a.ts', 80);
+      api.forceBeckon(true);
+      await api.startBreakNow();
+      let pictures: string[] | undefined;
+      const start = Date.now();
+      do {
+        pictures = await overlayPictures();
+        if (pictures === undefined) {
+          console.log('DevTools endpoint not available; skipping the DOM check');
+          return this.skip();
+        }
+        if (pictures.length < 1) {
+          await new Promise((r) => setTimeout(r, 300));
+        }
+      } while (pictures.length < 1 && Date.now() - start < 15000);
+      assert.strictEqual(pictures.length, 1, 'one picture');
+      const svg = pictures[0];
+      for (const frame of ['beckonSit', 'beckonSitFlash', 'beckonSitGold', 'beckonRest', 'beckon0', 'beckon1', 'beckon2']) {
+        assert.ok(svg.includes(`id="cell-${frame}"`), `${frame} is in the picture`);
+      }
+      for (const colour of ['#c8941a', '#fff0a8', '#e5484d']) assert.ok(svg.includes(colour), `${colour} is in the picture`);
+      assert.strictEqual((svg.match(/<g class="m\d+">/g) ?? []).length, 6, 'six cats in the picture');
+    });
+
+    test('in the cat tab the wanderer walks up and beckons (forced), and the tab says so', async () => {
+      api.forceBeckon(true);
+      await api.startBreakNow();
+      assert.strictEqual(api.getBreakMode(), 'tab');
+      await waitFor(() => api.getWebviewReport().ready, 'the tab to be ready');
+      assert.strictEqual(api.getWebviewReport().styles[0], 'wanderer');
+      assert.strictEqual(api.getWebviewReport().cats, 6);
+      await waitFor(() => api.getWebviewReport().beckons >= 1, 'the wanderer to beckon', 20000);
+      assert.strictEqual(api.getWebviewReport().beckons, 1, 'the only wanderer, once, as its first move');
+      assert.strictEqual(api.getWebviewReport().visitors, 0);
+      await api.pause();
+      assert.strictEqual(api.isBreakPanelOpen(), false);
+    });
+
+    test('in the cat tab nothing else beckons, and the tab is not forced in a normal break', async () => {
+      const cfg = vscode.workspace.getConfiguration('meowter');
+      await cfg.update('catCount', 4, vscode.ConfigurationTarget.Global);
+      try {
+        api.forceBeckon(true);
+        await withStyles({ wanderer: false, fighters: false }, async () => {
+          await api.startBreakNow();
+          await waitFor(() => api.getWebviewReport().ready, 'the tab to be ready');
+          await new Promise((r) => setTimeout(r, 7000));
+          assert.strictEqual(api.getWebviewReport().beckons, 0, 'no wanderer, no beckon');
+          await api.pause();
+        });
+        api.forceBeckon(undefined);
+        await withStyles({ wanderer: true, climber: false, bouncer: false, yarnChaser: false, fighters: false }, async () => {
+          await api.startBreakNow();
+          await waitFor(() => api.getWebviewReport().ready, 'the tab to be ready');
+          await new Promise((r) => setTimeout(r, 1000));
+          assert.strictEqual(api.getWebviewReport().beckons, 0, 'not at once: the first move is not forced');
+          await api.pause();
+        });
+      } finally {
+        await cfg.update('catCount', undefined, vscode.ConfigurationTarget.Global);
+      }
+    });
+
+    test('the test hook is reachable in Test mode only, like the rest of the test API', () => {
+      assert.strictEqual(api.getExtensionMode(), vscode.ExtensionMode.Test);
+      assert.strictEqual(typeof api.forceBeckon, 'function');
     });
   });
 

@@ -22,7 +22,7 @@
 
 | Style | What the cat does |
 | --- | --- |
-| Wanderer | Walks, runs, sits, sleeps and swipes along the floor. |
+| Wanderer | Walks, runs, sits, sleeps and swipes along the floor, and now and then stops, turns lucky gold and beckons like a lucky cat. |
 | Climber | Climbs the side edges, hangs and grabs, then comes down. |
 | Bouncer | Bounces in big arcs across the middle. |
 | Yarn chaser | Chases and bats a ball of yarn. |

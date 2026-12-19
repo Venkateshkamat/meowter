@@ -124,7 +124,7 @@
             "wanderer": {
               "type": "boolean",
               "default": true,
-              "description": "Walks, runs, sits, sleeps, swipes and hops on the floor."
+              "description": "Walks, runs, sits, sleeps, swipes, hops and beckons."
             },
             "climber": {
               "type": "boolean",

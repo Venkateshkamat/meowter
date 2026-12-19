@@ -21,6 +21,8 @@
  *   g  face centre / blaze    t  tail tip                  u  tail body
  *   z  sleeping "z"           r/q/s  yarn base / dark / light
  *   h/a  dust cloud light / shade (same for every coat)     j  fight star (yellow, same for every coat)
+ *   R  collar red   G/H  gold shade / light (j is the gold in between)   I  dark brown (the koban's markings):
+ *      the colours of the lucky gold cat, the same for every coat
  */
 
 export const FRAME_SIZE = 32;
@@ -124,7 +126,7 @@ export function resolveCoat(coat: Coat | string | number): Coat {
 }
 
 /** Every character a sprite grid may contain. */
-export const PALETTE_CHARS = '.obdlpkwmxycfegtuzrqshaj';
+export const PALETTE_CHARS = '.obdlpkwmxycfegtuzrqshajRGHI';
 
 /** Colour (#rrggbb) for a palette character, or undefined for transparent / yarn characters. */
 export function colorFor(coat: Coat, ch: string): string | undefined {
@@ -150,6 +152,10 @@ export function colorFor(coat: Coat, ch: string): string | undefined {
     case 'h': return '#f1ece2';
     case 'a': return '#c9c1b2';
     case 'j': return '#ffd23f';
+    case 'R': return '#e5484d';
+    case 'G': return '#c8941a';
+    case 'H': return '#fff0a8';
+    case 'I': return '#5e3b20';
     default: return undefined;
   }
 }
@@ -762,6 +768,177 @@ function fightFrame(phase: number): string[] {
   return render([{ g: cv.map((r) => r.join('')), x: 0, y: 0 }]);
 }
 
+// ----- the lucky cat: a wanderer stops, turns to face front, flashes gold and beckons -----
+
+/** Paints a grid onto a canvas with transparent '.' and ' ' cells (no outline, no ink). */
+function stamp(cv: string[][], g: Grid, x: number, y: number): void {
+  for (let j = 0; j < g.length; j++) {
+    for (let i = 0; i < g[j].length; i++) {
+      const ch = g[j][i];
+      if (ch === '.' || ch === ' ') continue;
+      const px = x + i;
+      const py = y + j;
+      if (px < 0 || py < 0 || px >= FRAME_SIZE || py >= FRAME_SIZE) throw new Error(`stamp out of frame at ${px},${py}`);
+      cv[py][px] = ch;
+    }
+  }
+}
+
+/** A limb: a thick line through the points, drawn on a canvas. */
+function limb(cv: string[][], pts: Array<[number, number]>, ch: string, thick = 2): void {
+  for (let s = 0; s + 1 < pts.length; s++) {
+    const [x0, y0] = pts[s];
+    const [x1, y1] = pts[s + 1];
+    const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
+    for (let i = 0; i <= n; i++) {
+      const x = Math.round(x0 + ((x1 - x0) * i) / n);
+      const y = Math.round(y0 + ((y1 - y0) * i) / n);
+      for (let a = 0; a < thick; a++) for (let b = 0; b < thick; b++) cv[y + b][x + a] = ch;
+    }
+  }
+}
+
+/** A full-frame layer made by drawing on a blank canvas (for limbs that are easier to draw as lines). */
+function drawLayer(draw: (cv: string[][]) => void, o: Partial<Layer> = {}): Layer {
+  const cv = blankCanvas();
+  draw(cv);
+  return { g: cv.map((r) => r.join('')), x: 0, y: 0, ...o };
+}
+
+/** Big round head seen from the front, 12 x 11: ears with pink insides, patches (x, y), forehead stripes (m), blaze (g), muzzle (l). `happy` shuts the eyes. */
+function frontHead(happy: boolean): Grid {
+  const g = [
+    '.ee......ee.',
+    'eppe....eppe',
+    'epxbbmbbbype',
+    'xxxbbmbbbbyy',
+    'xxbbbggbbbyy',
+    'bbwkbggbwkbb',
+    'bbkkbggbkkbb',
+    'bbbllppllbbb',
+    'bbblobbolbbb',
+    '.bbbboobbbb.',
+    '..bbbbbbbb..'
+  ];
+  if (happy) {
+    g[5] = 'bbbobggbobbb';
+    g[6] = 'bboboggobobb';
+  }
+  return g;
+}
+
+/** Upright bean body seen from the front, 14 x 13. */
+const FRONT_BODY: Grid = [
+  '....bbbbbb....',
+  '..bbbbbbbbbb..',
+  '.bxxbbbbbbbbb.',
+  '.bxxbbbbbbbbb.',
+  'bbbbccccccbbbb',
+  'bbbccccccccbbb',
+  'bbbcccccccyybb',
+  'bbbccccccccyyb',
+  'bbbccccccccbbb',
+  'bbbbccccccbbbb',
+  '.bbbbccccbbbb.',
+  '.bbbbbbbbbbbb.',
+  'ffffddddddffff'
+];
+
+/** The gold bell (suzu) and the koban coin. */
+const BELL: Grid = ['.jj.', 'jHjj', 'jjjj', '.oo.'];
+const KOBAN: Grid = ['.jjj.', 'jjjjj', 'jIIIj', 'jjjjj', 'jjIjj', '.jjj.'];
+
+/** An arm resting at the side with a round paw; `x` is its column. */
+function restArm(x: number): Layer {
+  return drawLayer(
+    (cv) => {
+      limb(cv, [[x, 19], [x, 23]], 'b', 3);
+      stamp(cv, ['.ff.', 'ffff', 'ffff'], x + 1, 24);
+    },
+    { ink: true }
+  );
+}
+
+/** The raised arm: short, bowing out from the shoulder in one smooth curve. */
+const CURVE_ARM: Grid = [
+  '....fffd.',
+  '....ffffd',
+  '....ffffd',
+  '...fffffd',
+  '..fffffd.',
+  '.fffffd..',
+  'ffffffd..',
+  'ffffdd...'
+];
+
+/** The round paw beside the ear per beckon pose: 0 up, 1 folding at the fingertips, 2 folded down. */
+const CURVE_PAW: ReadonlyArray<{ x: number; y: number; g: Grid }> = [
+  { x: 21, y: 8, g: ['..fff..', '.Hffffd', 'HfGGGfd', 'ffGGGfd', '.fffffd', '..ffdd.'] },
+  { x: 21, y: 9, g: ['..ddd..', '.Hffffd', 'HfGGffd', '.fffffd', '..ffdd.'] },
+  { x: 21, y: 10, g: ['..fff..', '.Hffffd', 'Hfffffd', 'fdfdfdd', '..ffdd.'] }
+];
+
+/** The whole picture in gold tones: fur gold, light parts pale gold, shade dark gold. Eyes and ear insides turn dark, the outline stays. */
+function goldify(frame: string[]): string[] {
+  const map: Record<string, string> = { b: 'j', c: 'H', d: 'G', f: 'j', e: 'j', m: 'G', x: 'j', y: 'j', g: 'H', l: 'H', t: 'j', u: 'j', w: 'H', k: 'o', p: 'G' };
+  return frame.map((r) => [...r].map((ch) => map[ch] ?? ch).join(''));
+}
+
+/** Sitting up facing front in the cat's own coat: red collar, gold bell, a paw on each side. */
+function frontSitFrame(): string[] {
+  return render([
+    { g: ['..tt', '.tuu', 'tuu.', 'uuu.', 'uuuu'], x: 20, y: 24 },
+    { g: FRONT_BODY, x: 6, y: 16 },
+    { g: ['RRRRRRRRRR', '.RRRRRRRR.'], x: 8, y: 18 },
+    { g: BELL, x: 11, y: 20, ink: true },
+    restArm(4),
+    restArm(19),
+    { g: frontHead(false), x: 7, y: 7, ink: true }
+  ]);
+}
+
+/** Halfway through turning from the side sit to the front sit. */
+function frontTurnFrame(): string[] {
+  return render([
+    { g: ['tu.....', 'uu.....', '.u.....', '.uu....', '..uuuu'], x: 4, y: 24 },
+    { g: FRONT_BODY.map((r) => r.slice(2, 12)), x: 8, y: 16 },
+    { g: ['.RRRRRRRR.', '..RRRRRR..'], x: 8, y: 18 },
+    { g: BELL, x: 11, y: 20, ink: true },
+    { g: ['ff', 'ff'], x: 8, y: 26, ink: true },
+    { g: frontHead(false), x: 7, y: 7, ink: true }
+  ]);
+}
+
+/** The front sit in gold, with little plus-shaped twinkles around the cat when `sparkles`. */
+function goldSitFrame(sparkles: boolean): string[] {
+  const gold = goldify(frontSitFrame());
+  if (!sparkles) return gold;
+  const cv = gold.map((r) => [...r]);
+  for (const [x, y] of [[4, 8], [27, 14], [24, 5]]) {
+    for (const [dx, dy] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) cv[y + dy][x + dx] = 'j';
+  }
+  return cv.map((r) => r.join(''));
+}
+
+/** The lucky gold cat sitting up, a koban in its left paw and the right paw at rest (`pose` undefined) or raised (0, 1, 2). */
+function luckyFrame(pose?: number): string[] {
+  const layers: Layer[] = [
+    { g: FRONT_BODY, x: 6, y: 16 },
+    { g: ['RRRRRRRRRR', '.RRRRRRRR.'], x: 8, y: 18 },
+    { g: BELL, x: 11, y: 20, ink: true },
+    { g: KOBAN, x: 8, y: 23, ink: true },
+    restArm(4)
+  ];
+  if (pose === undefined) {
+    layers.push(restArm(19));
+  } else {
+    const paw = CURVE_PAW[pose];
+    layers.push({ g: CURVE_ARM, x: 19, y: 14, ink: true }, { g: paw.g, x: paw.x, y: paw.y, ink: true });
+  }
+  layers.push({ g: frontHead(true), x: 7, y: 7, ink: true });
+  return goldify(render(layers));
+}
+
 // ---------------------------------------------------------------------------------------------
 // Frames and animations
 // ---------------------------------------------------------------------------------------------
@@ -798,7 +975,15 @@ const FRAMES: Record<string, string[]> = {
   fight0: fightFrame(0),
   fight1: fightFrame(1),
   fight2: fightFrame(2),
-  fight3: fightFrame(3)
+  fight3: fightFrame(3),
+  beckonTurn: frontTurnFrame(),
+  beckonSit: frontSitFrame(),
+  beckonSitGold: goldSitFrame(false),
+  beckonSitFlash: goldSitFrame(true),
+  beckonRest: luckyFrame(),
+  beckon0: luckyFrame(0),
+  beckon1: luckyFrame(1),
+  beckon2: luckyFrame(2)
 };
 // Climbing is walking on the wall; hanging on it is standing on it.
 FRAMES.climb0 = wallFrame(walkLayers(0));
@@ -1045,7 +1230,19 @@ function frameGroups(frames: readonly string[], fps: number, paint: (frame: stri
 // ---------------------------------------------------------------------------------------------
 
 /** Characters that get a CSS variable / class in scene sprites (everything except transparent). */
-const SCENE_CHARS = PALETTE_CHARS.replace('.', '');
+const SCENE_CHARS = PALETTE_CHARS.replace('.', '').replace(/[RGHI]/g, '');
+
+/**
+ * The colours only the lucky gold cat uses (red collar, two golds, koban ink). They are the same for every coat, so a
+ * scene that shows the lucky cat declares them once, as fixed fills (`sceneStyle(true)`), and every other scene is
+ * left exactly as it was.
+ */
+const LUCKY_CHARS = 'RGHI';
+
+/** Whether a strip cell is painted with the lucky cat's colours (and its scene needs `sceneStyle(true)`). */
+export function needsLuckyStyle(cell: string): boolean {
+  return !CHASE_CELLS.includes(cell) && [...frameGrid(cell).join('')].some((ch) => LUCKY_CHARS.includes(ch));
+}
 
 /**
  * Animation clock of scenes: every scene frame rate divides it, so all changes of a scene happen on the same
@@ -1071,9 +1268,54 @@ export const SCENE_FPS: Readonly<Record<AnimName, number>> = {
   fight: 8
 };
 
+// ---------------------------------------------------------------------------------------------
+// The beckon: a wanderer stops, sits up facing front, flashes lucky gold, beckons three times, goes back to its coat
+// and walks on. It is a sequence of frames played once, not a looping animation (see ANIMATIONS).
+// ---------------------------------------------------------------------------------------------
+
+/** Frames per second of the beckon sequence where the display can show it exactly (the break tab). */
+export const BECKON_FPS = 5;
+
+/** Standing, sitting, the half turn, the front sit in the coat, the gold flash with sparkles, in gold, and the gold cat at rest. */
+const BECKON_ENTER: readonly string[] = ['standA', 'sitA', 'beckonTurn', 'beckonSit', 'beckonSitFlash', 'beckonSitGold', 'beckonRest'];
+/** One beckon: paw up, the fingertips folding down, folded, and back up again. */
+const BECKON_WAVE: readonly string[] = ['beckon0', 'beckon1', 'beckon2', 'beckon1'];
+/** How many times the cat beckons. */
+export const BECKON_WAVES = 3;
+
+/** The whole sequence at BECKON_FPS: the way in, three beckons, and the way back out (the way in in reverse). */
+export const BECKON_FRAMES: readonly string[] = [
+  ...BECKON_ENTER,
+  ...Array.from({ length: BECKON_WAVES }, () => BECKON_WAVE).flat(),
+  ...[...BECKON_ENTER].reverse()
+];
+
+/** Seconds the sequence takes in the break tab. */
+export const BECKON_SECONDS = BECKON_FRAMES.length / BECKON_FPS;
+
+/** The frames drawn facing front are never mirrored, whichever way the cat was walking (the raised paw stays on the right). */
+export function isBeckonFront(frame: string): boolean {
+  return frame.startsWith('beckon') && frame !== 'beckonTurn';
+}
+
+/**
+ * The same sequence on the scene clock (SCENE_TICK_HZ = 8, which 5 fps does not divide): the way in and out show
+ * each frame for two ticks (4 fps), and a beckon is two ticks up, one folding, two folded, one folding, so it takes
+ * 6 ticks (0.75 s, about 5.3 fps; the exact 5 fps would be 0.8 s). The frame to show at every tick of the sequence.
+ */
+export const BECKON_SCENE_FRAMES: readonly string[] = ((): string[] => {
+  const twice = (frames: readonly string[]): string[] => frames.flatMap((f) => [f, f]);
+  const wave = BECKON_WAVE.flatMap((f, i) => (i % 2 === 0 ? [f, f] : [f]));
+  return [...twice(BECKON_ENTER), ...Array.from({ length: BECKON_WAVES }, () => wave).flat(), ...twice([...BECKON_ENTER].reverse())];
+})();
+
+/** Seconds the sequence takes in a scene (a whole number of ticks). */
+export const BECKON_SCENE_SECONDS = BECKON_SCENE_FRAMES.length / SCENE_TICK_HZ;
+
 /** `<style>` that paints classed sprite pixels from per-instance CSS variables (--b, --d, ..., --yr for yarn). */
-export function sceneStyle(): string {
+export function sceneStyle(lucky = false): string {
   const cat = [...SCENE_CHARS].map((c) => `.c${c}{fill:var(--${c})}`);
+  if (lucky) cat.push(...[...LUCKY_CHARS].map((c) => `.c${c}{fill:${colorFor(COATS[0], c)}}`));
   const yarn = ['r', 'q', 's', 'o'].map((c) => `.y${c}{fill:var(--y${c})}`);
   return `<style>${cat.join('')}${yarn.join('')}</style>`;
 }

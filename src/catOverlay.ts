@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { mulberry32, planScene, sceneDataUri } from './catScene';
+import { beckonCount, mulberry32, planScene, sceneDataUri } from './catScene';
 import { planVisitor, visitorSceneDataUri } from './visitorScene';
 import { assignStyles, CatStyle, distributeStyles } from './catStyles';
 import {
@@ -33,6 +33,8 @@ export interface OverlayEditorState {
   styles: CatStyle[];
   /** 1 when this break brings the visitor instead of cats (then `cats` is 0), else 0. */
   visitors: number;
+  /** Beckons planned in this editor's scene (one cycle of it: the cats beckon again every time it comes round). */
+  beckons: number;
   /** Share of the editor area's width this editor's column has (drives the width cap). */
   widthFraction: number;
   /** Widest line of the document in px (tabs expanded, plus Monaco's scroll room), rounded up to a bucket. */
@@ -55,6 +57,8 @@ export interface OverlayConfig {
   styles: readonly CatStyle[];
   /** This break brings the visitor: every editor shows one of it and no cats. */
   visitor?: boolean;
+  /** Tests only: every wanderer beckons as its first move. */
+  beckon?: boolean;
 }
 
 /** A visible text editor cats can be drawn on. */
@@ -79,6 +83,7 @@ interface Scene {
   seed: number;
   key: string;
   uri: string;
+  beckons: number;
 }
 
 /** Re-anchoring after a scroll: about a frame, so the cats do not travel with the text for long. */
@@ -353,7 +358,7 @@ export class CatOverlay implements vscode.Disposable {
         this.remove(editor);
       }
     }
-    const { catCount, styles, visitor } = this.config();
+    const { catCount, styles, visitor, beckon } = this.config();
     // The setting is the number of cats in this window, shared out over its editors (both sides of a diff count).
     // A break with the visitor has no cats: each editor gets the one visitor.
     const counts = visitor ? candidates.map(() => 1) : catsForEditors(catCount, candidates.length);
@@ -367,7 +372,7 @@ export class CatOverlay implements vscode.Disposable {
           this.remove(surface.editor);
           continue;
         }
-        this.apply(surface, columns, counts[index], assignment[index], visitor === true);
+        this.apply(surface, columns, counts[index], assignment[index], visitor === true, beckon === true);
       } catch (err) {
         console.error('Meowter: failed to decorate an editor', err);
       }
@@ -428,7 +433,7 @@ export class CatOverlay implements vscode.Disposable {
   }
 
   /** `columns`: how many editor groups show cats (the width share used until the real layout is read). */
-  private apply(surface: Surface, columns: number, cats: number, catStyles: CatStyle[], visitor: boolean): void {
+  private apply(surface: Surface, columns: number, cats: number, catStyles: CatStyle[], visitor: boolean, beckon: boolean): void {
     const { editor } = surface;
     const doc = editor.document;
     const lh = this.lineHeightFor(editor);
@@ -455,14 +460,20 @@ export class CatOverlay implements vscode.Disposable {
     }
     // The scene (the cats and their moves) is planned once per editor and only again when what it depends on
     // changes; the seed stays for the whole break, so scrolling never swaps the cats for new ones.
-    const sceneKey = visitor ? `visitor|${layout.scale}` : `${layout.scale}|${layout.planHeightPx}|${cats}|${catStyles.join(',')}`;
+    const sceneKey = visitor ? `visitor|${layout.scale}` : `${layout.scale}|${layout.planHeightPx}|${cats}|${catStyles.join(',')}${beckon ? '|beckon' : ''}`;
     let scene = this.scenes.get(editor);
     if (!scene || scene.key !== sceneKey) {
       const seed = scene?.seed ?? (this.seed += 7919);
-      const uri = visitor
-        ? visitorSceneDataUri(planVisitor(mulberry32(seed)), layout.scale)
-        : sceneDataUri(planScene({ scale: layout.scale, heightPx: layout.planHeightPx, cats, styles: catStyles, seed }), layout.scale);
-      scene = { seed, key: sceneKey, uri };
+      let uri: string;
+      let beckons = 0;
+      if (visitor) {
+        uri = visitorSceneDataUri(planVisitor(mulberry32(seed)), layout.scale);
+      } else {
+        const plans = planScene({ scale: layout.scale, heightPx: layout.planHeightPx, cats, styles: catStyles, seed, forceBeckon: beckon });
+        beckons = plans.reduce((n, plan) => n + beckonCount(plan), 0);
+        uri = sceneDataUri(plans, layout.scale);
+      }
+      scene = { seed, key: sceneKey, uri, beckons };
       this.scenes.set(editor, scene);
     }
     const key = `${sceneKey}|${layout.heightPx}|${layout.anchor}|${lh}|${fraction}|${widestPx}`;
@@ -484,6 +495,7 @@ export class CatOverlay implements vscode.Disposable {
       cats: visitor ? 0 : cats,
       styles: visitor ? [] : catStyles,
       visitors: visitor ? 1 : 0,
+      beckons: scene.beckons,
       widthFraction: fraction,
       widestPx,
       widthCss: widthCapCss(fraction, widestPx)

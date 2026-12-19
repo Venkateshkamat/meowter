@@ -12,6 +12,8 @@
 import {
   ANIMATIONS,
   AnimName,
+  BECKON_SCENE_FRAMES,
+  BECKON_SCENE_SECONDS,
   cellMarkup,
   coatVars,
   COATS,
@@ -19,6 +21,8 @@ import {
   CONTENT_MIN_COL,
   FEET_ROWS,
   FRAME_SIZE,
+  isBeckonFront,
+  needsLuckyStyle,
   SCENE_FPS,
   SCENE_TICK_HZ,
   sceneStyle,
@@ -28,8 +32,11 @@ import {
 } from './catArt';
 import { assignStyles, Band, CatStyle, pairBand } from './catStyles';
 
-/** A pose shown by the plan: any animation, or running with a yarn ball in front. */
-export type Variant = AnimName | 'chase';
+/**
+ * A pose shown by the plan: any animation, running with a yarn ball in front, or the beckon (a wanderer stops, sits
+ * up facing front, flashes gold and beckons: one fixed sequence of frames, see catArt.ts).
+ */
+export type Variant = AnimName | 'chase' | 'beckon';
 
 export interface Keyframe {
   /** Seconds from the start of the cycle. */
@@ -71,6 +78,8 @@ export interface SceneOptions {
   seed: number;
   /** The style of each cat (its length is the number of cats). Default: `cats` cats round-robin over all styles. */
   styles?: readonly CatStyle[];
+  /** Tests only: every wanderer (a lone fighter wanders too) beckons as its first move. */
+  forceBeckon?: boolean;
 }
 
 export function mulberry32(seed: number): () => number {
@@ -213,16 +222,44 @@ const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.m
 /** Hop height range (px per scale unit) of a floor hop; also the most a Wanderer ever leaves the floor. */
 export const HOP_MAX_ROWS = 34;
 
+/** What a wanderer does next, in the order the weights are laid out. */
+export const WANDER_KINDS = ['sit', 'idle', 'lie', 'swipe', 'walk', 'run', 'hop', 'beckon'] as const;
+export type WanderKind = (typeof WANDER_KINDS)[number];
+
+/**
+ * How likely each wanderer action is, as weights. The beckon is one of the rarer moves (a bit under the idle and the
+ * swipe, which are over in seconds: a beckon takes the cat about 7 to 9 seconds with its stroll).
+ */
+export const WANDER_WEIGHTS: Readonly<Record<WanderKind, number>> = { sit: 16, idle: 8, lie: 12, swipe: 8, walk: 20, run: 14, hop: 22, beckon: 5 };
+
+const WANDER_TOTAL = WANDER_KINDS.reduce((n, k) => n + WANDER_WEIGHTS[k], 0);
+
+/** The action a roll in [0, 1) lands on. */
+export function wanderKindFor(roll: number): WanderKind {
+  let left = roll * WANDER_TOTAL;
+  for (const k of WANDER_KINDS) {
+    left -= WANDER_WEIGHTS[k];
+    if (left < 0) return k;
+  }
+  return WANDER_KINDS[WANDER_KINDS.length - 1];
+}
+
+/** How many times a plan has its cat beckon in one cycle. */
+export function beckonCount(plan: Pick<CatPlan, 'segs'>): number {
+  return plan.segs.filter((seg) => seg.variant === 'beckon').length;
+}
+
 /**
  * Plans one cat's looping cycle in the given movement style:
- *  - wanderer: walks, runs, sits, idles, lies down, sleeps, swipes and hops, always on the floor;
+ *  - wanderer: walks, runs, sits, idles, lies down, sleeps, swipes and hops, now and then stops to beckon, always on
+ *    the floor (a fighter without a partner wanders too);
  *  - climber: runs to a side wall, climbs it, hangs and grabs, climbs down or drops, with floor moves in between;
  *  - bouncer: big bouncing arcs across the middle of the screen;
  *  - yarnChaser: chases and bats a ball of yarn along the floor, with short rests.
  */
 export function planCat(
   rand: () => number,
-  opts: { scale: number; heightPx: number; style: CatStyle; coat: number; target?: number; slot?: number }
+  opts: { scale: number; heightPx: number; style: CatStyle; coat: number; target?: number; slot?: number; forceBeckon?: boolean }
 ): CatPlan {
   const { scale: s, heightPx: H } = opts;
   // (Fighters are planned in pairs by planPair; a lone one just wanders.)
@@ -272,30 +309,44 @@ export function planCat(
   /** The horizontal step an arc of height h may take: the wanted one, but never faster than MAX_ARC_SPEED. */
   const arcStep = (h: number, wanted: number): number => Math.min(wanted, MAX_ARC_SPEED * arcSeconds(h));
 
+  /** Strolls a little way, stops and beckons (the sequence stands, sits and turns to face front first). */
+  let beckons = 0;
+  const beckonStep = (): void => {
+    tl.move('walk', randomTarget(0.3), SPEED.walk);
+    tl.hold('beckon', BECKON_SCENE_SECONDS);
+    beckons++;
+  };
+
   /** One wanderer action. */
-  let lastWander = '';
+  let lastWander: WanderKind | '' = '';
   const wanderStep = (): void => {
+    if (opts.forceBeckon && beckons === 0) {
+      lastWander = 'beckon';
+      beckonStep();
+      return;
+    }
     let r = rand();
     // Not the same thing twice in a row, so the cat does not look stuck in a loop.
-    const kindOf = (x: number): string =>
-      x < 0.16 ? 'sit' : x < 0.24 ? 'idle' : x < 0.36 ? 'lie' : x < 0.44 ? 'swipe' : x < 0.64 ? 'walk' : x < 0.78 ? 'run' : 'hop';
-    if (kindOf(r) === lastWander) r = rand();
-    lastWander = kindOf(r);
-    if (r < 0.16) {
+    if (wanderKindFor(r) === lastWander) r = rand();
+    const kind = wanderKindFor(r);
+    lastWander = kind;
+    if (kind === 'sit') {
       tl.hold('sit', range(3, 6));
-    } else if (r < 0.24) {
+    } else if (kind === 'idle') {
       tl.hold('idle', range(2, 4.5));
-    } else if (r < 0.36) {
+    } else if (kind === 'lie') {
       tl.hold('lie', range(3, 5));
       if (rand() < 0.65) tl.hold('sleep', range(6, 11));
-    } else if (r < 0.44) {
+    } else if (kind === 'swipe') {
       tl.hold('swipe', range(1.6, 3));
-    } else if (r < 0.64) {
+    } else if (kind === 'walk') {
       tl.move('walk', randomTarget(0.35), SPEED.walk);
-    } else if (r < 0.78) {
+    } else if (kind === 'run') {
       tl.move('run', randomTarget(0.6), SPEED.run);
-    } else {
+    } else if (kind === 'hop') {
       hops();
+    } else {
+      beckonStep();
     }
   };
 
@@ -613,7 +664,16 @@ export function planScene(o: SceneOptions): CatPlan[] {
       plans.push(...planPair(rand, { scale: o.scale, heightPx: o.heightPx, coats: [coat, order[(i + 1) % order.length]], band }));
       i++;
     } else {
-      plans.push(planCat(rand, { scale: o.scale, heightPx: o.heightPx, style: styles[i], coat, slot: styles[i] === 'climber' ? climberSlot++ : 0 }));
+      plans.push(
+        planCat(rand, {
+          scale: o.scale,
+          heightPx: o.heightPx,
+          style: styles[i],
+          coat,
+          slot: styles[i] === 'climber' ? climberSlot++ : 0,
+          forceBeckon: o.forceBeckon
+        })
+      );
     }
   }
   return plans;
@@ -689,6 +749,12 @@ export function cellTimeline(plan: CatPlan): Cell[] {
     while (si < plan.segs.length - 1 && t >= plan.segs[si].t1 - 1e-9) si++;
     const seg = plan.segs[si];
     const local = Math.max(0, i - Math.round(seg.t0 * SCENE_TICK_HZ));
+    if (seg.variant === 'beckon') {
+      // (the segment may be a tick longer or shorter than the sequence, from rounding: the last frame holds)
+      const name = BECKON_SCENE_FRAMES[Math.min(local, BECKON_SCENE_FRAMES.length - 1)];
+      out.push({ name, flip: isBeckonFront(name) ? false : seg.flip });
+      continue;
+    }
     const animName: AnimName = seg.variant === 'chase' ? 'run' : seg.variant;
     const anim = ANIMATIONS[animName];
     const idx = Math.floor((local * SCENE_FPS[animName]) / SCENE_TICK_HZ) % anim.frames.length;
@@ -800,7 +866,7 @@ export function buildSceneSvg(plans: readonly CatPlan[], scale: number): string 
   const cells = [...planCells(plans)].sort();
   const defs = cells.map((c) => `<g id="cell-${c}">${cellMarkup(c)}</g>`).join('');
   const cats = plans.map((p, i) => catMarkup(p, scale, i));
-  const style = sceneStyle().replace('</style>', `${cats.map((c) => c.css).join('')}</style>`);
+  const style = sceneStyle(cells.some(needsLuckyStyle)).replace('</style>', `${cats.map((c) => c.css).join('')}</style>`);
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" shape-rendering="crispEdges">` +
     style +

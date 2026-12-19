@@ -86,6 +86,8 @@ export interface MeowterTestApi {
   /** Command run when the status bar item is clicked (the pause command during a break, else the settings). */
   getStatusBarCommand(): string | undefined;
   getStatusBarTooltip(): string;
+  /** Makes the wanderers of the next breaks beckon as their first move (true); undefined goes back to the real chance. */
+  forceBeckon(on: boolean | undefined): void;
   /** Forces the next breaks to bring the visitor (true) or the cats (false); undefined goes back to the real choice. */
   forceVisitor(on: boolean | undefined): void;
   /** Whether the break showing now (this window's surfaces) brings the visitor. */
@@ -143,6 +145,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Meowte
   /** The real choice for a break id: the same in every window, as it depends on shared data only. */
   const chooseVisitor = (breakId: number): boolean => visitorSalt !== undefined && isVisitorBreak(breakId, visitorSalt);
   let visitorOverride: boolean | undefined;
+  let beckonOverride: boolean | undefined;
   // A file that cannot be read now is not "no state": start fresh in memory and let the first refresh adopt the real one.
   const core = new SharedTimer(
     store,
@@ -254,7 +257,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Meowte
         breakMode = 'tab';
       }
       if (breakMode === 'overlay') {
-        overlay.start(() => ({ catCount: settings.catCount, styles: settings.styles, visitor: breakVisitor }));
+        overlay.start(() => ({ catCount: settings.catCount, styles: settings.styles, visitor: breakVisitor, beckon: beckonOverride === true }));
       } else {
         if (breakPanel.isOpen && panelVisitor !== breakVisitor) {
           // The next break replaced this one without this window seeing a break-free state in between.
@@ -262,7 +265,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Meowte
         }
         if (!breakPanel.isOpen) {
           panelVisitor = breakVisitor;
-          await breakPanel.show(settings.catCount, settings.styles, breakVisitor);
+          await breakPanel.show(settings.catCount, settings.styles, breakVisitor, beckonOverride === true);
         }
       }
     } else {
@@ -628,6 +631,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<Meowte
     getStatusBarTooltip: () => String(statusBar.tooltip ?? ''),
     forceVisitor: (on) => {
       visitorOverride = on;
+    },
+    forceBeckon: (on) => {
+      beckonOverride = on;
     },
     isVisitorBreak: () => breakVisitor,
     visitorChoice: chooseVisitor

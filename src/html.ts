@@ -10,6 +10,8 @@ export interface BreakHtmlOptions {
   styles: readonly CatStyle[];
   /** This break brings the visitor: the page shows it alone, with no cats. */
   visitor?: boolean;
+  /** Tests only: every wanderer of this page beckons as its first move. */
+  beckon?: boolean;
 }
 
 /** Pure HTML builder for the break webview (strict CSP, nonce-based script). */
@@ -29,7 +31,7 @@ export function buildBreakHtml(o: BreakHtmlOptions): string {
   <link rel="stylesheet" href="${o.styleUri}">
   <title>Meowter</title>
 </head>
-<body data-cat-count="${o.catCount}" data-styles="${formatStyleList(o.styles)}"${o.visitor ? ' data-visitor="1"' : ''}>
+<body data-cat-count="${o.catCount}" data-styles="${formatStyleList(o.styles)}"${o.visitor ? ' data-visitor="1"' : ''}${o.beckon ? ' data-beckon="1"' : ''}>
   <div id="stage" aria-hidden="true"></div>
   <script nonce="${o.nonce}" src="${o.scriptUri}"></script>
 </body>

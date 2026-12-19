@@ -25,7 +25,8 @@ type CatStyle = import('../catStyles').CatStyle;
     | 'grab'
     | 'bounce'
     | 'hiss'
-    | 'fight';
+    | 'fight'
+    | 'beckon';
 
   interface Ball {
     el: HTMLCanvasElement;
@@ -89,6 +90,10 @@ type CatStyle = import('../catStyles').CatStyle;
     /** The fight this cat is in (Fighters come as a pair), or undefined. */
     pair: Pair | undefined;
     ball: Ball | undefined;
+    /** A wanderer strolling a little way before it stops to beckon. */
+    beckonNext: boolean;
+    /** How many times this cat has beckoned. */
+    beckons: number;
   }
 
   /**
@@ -104,7 +109,9 @@ type CatStyle = import('../catStyles').CatStyle;
       ['swipe', 8],
       ['walk', 18],
       ['run', 10],
-      ['jump', 9]
+      ['jump', 9],
+      // (one of the rarer moves: it takes the cat about 7 to 9 seconds with its stroll)
+      ['beckon', 4]
     ],
     climber: [
       ['idle', 3],
@@ -140,6 +147,8 @@ type CatStyle = import('../catStyles').CatStyle;
 
   const SIZE = CatArt.FRAME_SIZE;
   const YARN_N = CatArt.YARN_SIZE + 2;
+  /** Tests only: every wanderer beckons as its first move (the page says so in data-beckon). */
+  const forceBeckon = document.body.dataset.beckon === '1';
 
   let W = window.innerWidth;
   let H = window.innerHeight;
@@ -203,18 +212,22 @@ type CatStyle = import('../catStyles').CatStyle;
   }
 
   function draw(cat: Cat): void {
-    const anim = CatArt.ANIMATIONS[animFor(cat)];
+    // The beckon is one sequence played once (at its own frame rate), the other poses loop.
+    const beckoning = cat.state === 'beckon';
+    const anim = beckoning ? { frames: CatArt.BECKON_FRAMES, fps: CatArt.BECKON_FPS } : CatArt.ANIMATIONS[animFor(cat)];
     const count = anim.frames.length;
     const raw = Math.floor(cat.animTime * anim.fps);
     // Safe modulo: never negative (or NaN), whatever animTime is.
-    const idx = Number.isFinite(raw) ? ((raw % count) + count) % count : 0;
+    const idx = Number.isFinite(raw) ? (beckoning ? clamp(raw, 0, count - 1) : ((raw % count) + count) % count) : 0;
     const name = anim.frames[idx];
     const key = `${cat.coat}|${name}`;
     if (key !== cat.frameKey) {
       cat.frameKey = key;
       cat.ctx.putImageData(imageFor(cat.coat, name), 0, 0);
     }
-    cat.el.style.transform = `translate(${Math.round(cat.x)}px, ${Math.round(cat.y)}px) scaleX(${cat.dir})`;
+    // (the frames of the cat facing front are never mirrored)
+    const facing = beckoning && CatArt.isBeckonFront(name) ? 1 : cat.dir;
+    cat.el.style.transform = `translate(${Math.round(cat.x)}px, ${Math.round(cat.y)}px) scaleX(${facing})`;
     cat.el.style.zIndex = String(Math.floor(cat.y + SIZE * scale));
   }
 
@@ -288,6 +301,7 @@ type CatStyle = import('../catStyles').CatStyle;
     cat.vx = 0;
     cat.vy = 0;
     cat.seekWall = 0;
+    cat.beckonNext = false;
     if (cat.pair) {
       return; // a fighter does what the fight asks (see stepPair)
     }
@@ -319,7 +333,29 @@ type CatStyle = import('../catStyles').CatStyle;
     if (next === 'sleep' && cat.state !== 'lie' && Math.random() < 0.7) {
       next = 'lie';
     }
+    if (forceBeckon && cat.style === 'wanderer' && cat.beckons === 0) {
+      next = 'beckon';
+    }
+    if (next === 'beckon') {
+      // It strolls a little way first, then stops and beckons (see stepCat).
+      beginFloorState(cat, 'walk');
+      cat.beckonNext = true;
+      cat.timer = rand(1.5, 3.5);
+      return;
+    }
     beginFloorState(cat, next);
+  }
+
+  /** The stroll is over: the cat stops, sits up facing front, flashes gold, beckons three times and turns away again. */
+  function startBeckon(cat: Cat): void {
+    cat.beckonNext = false;
+    cat.beckons++;
+    cat.y = floorY();
+    setState(cat, 'beckon');
+    cat.vx = 0;
+    cat.vy = 0;
+    cat.timer = CatArt.BECKON_SECONDS;
+    vscodeApi.postMessage({ type: 'beckon' });
   }
 
   /** A Climber sets off for a side wall, running or (a short way) strolling. */
@@ -681,6 +717,7 @@ type CatStyle = import('../catStyles').CatStyle;
       case 'lie':
       case 'sleep':
       case 'swipe':
+      case 'beckon':
         if (cat.timer <= 0) {
           if (cat.state === 'lie' && cat.style !== 'yarnChaser' && Math.random() < 0.55) {
             beginFloorState(cat, 'sleep');
@@ -729,7 +766,11 @@ type CatStyle = import('../catStyles').CatStyle;
           cat.dir = cat.vx >= 0 ? 1 : -1;
         }
         if (cat.timer <= 0) {
-          pickFloorState(cat);
+          if (cat.beckonNext) {
+            startBeckon(cat);
+          } else {
+            pickFloorState(cat);
+          }
         }
         break;
       }
@@ -836,7 +877,9 @@ type CatStyle = import('../catStyles').CatStyle;
       climbs: 0,
       seekWall: 0,
       pair: undefined,
-      ball: undefined
+      ball: undefined,
+      beckonNext: false,
+      beckons: 0
     };
     if (style === 'bouncer') {
       // Start mid-air at a random point of a bounce so the screen fills up straight away.
@@ -866,6 +909,7 @@ type CatStyle = import('../catStyles').CatStyle;
     try {
       dropBall(cat);
       cat.state = 'idle';
+      cat.beckonNext = false;
       cat.animTime = 0;
       cat.timer = 1;
       cat.vx = 0;
@@ -942,7 +986,7 @@ type CatStyle = import('../catStyles').CatStyle;
         cat.y = Math.min(cat.y, floor);
         break;
       default:
-        // Standing on the floor (idle, sit, lie, sleep, swipe, walk, run, chase, land).
+        // Standing on the floor (idle, sit, lie, sleep, swipe, beckon, walk, run, chase, land).
         cat.y = floor;
     }
     if (cat.ball) {

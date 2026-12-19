@@ -1,7 +1,8 @@
 import * as assert from 'assert';
+import { createHash } from 'crypto';
 import { assignStyles, CatStyle, enabledStyles, pairBand, STYLE_NAMES } from '../../catStyles';
-import { ANIMATIONS, CONTENT_MAX_COL, CONTENT_MIN_COL, COATS, FEET_ROWS, FRAME_SIZE, frameNames, SCENE_TICK_HZ } from '../../catArt';
-import { buildSceneSvg, CatPlan, FIGHT_ROLL_SPEED, HOP_MAX_ROWS, MAX_ARC_SPEED, planPair, SPEED, cellTimeline, cycleTicks, mulberry32, planCat, planCells, planScene, positionAt, sceneDataUri, sceneMetrics, stepKeys } from '../../catScene';
+import { ANIMATIONS, BECKON_SCENE_FRAMES, BECKON_SCENE_SECONDS, isBeckonFront, CONTENT_MAX_COL, CONTENT_MIN_COL, COATS, FEET_ROWS, FRAME_SIZE, frameNames, SCENE_TICK_HZ } from '../../catArt';
+import { beckonCount, buildSceneSvg, CatPlan, WANDER_KINDS, WANDER_WEIGHTS, wanderKindFor, FIGHT_ROLL_SPEED, HOP_MAX_ROWS, MAX_ARC_SPEED, planPair, SPEED, cellTimeline, cycleTicks, mulberry32, planCat, planCells, planScene, positionAt, sceneDataUri, sceneMetrics, stepKeys } from '../../catScene';
 
 function checkXml(rawXml: string): Map<string, number> {
   const xml = rawXml.replace(/<style>[^<]*<\/style>/g, '<style></style>');
@@ -184,11 +185,11 @@ describe('catScene stepping and cells', () => {
       [0, 1, 2, 3, 4, 5, 6, 7].map((i) => tl[t0 + i].name),
       ['walk0', 'walk0', 'walk1', 'walk1', 'walk2', 'walk2', 'walk3', 'walk3']
     );
-    // Facing follows the segment.
+    // Facing follows the segment (but for the beckon's frames that face front, which are never mirrored).
     for (const p of plans) {
       cellTimeline(p).forEach((c, i) => {
         const seg2 = p.segs.find((s) => i / SCENE_TICK_HZ >= s.t0 - 1e-9 && i / SCENE_TICK_HZ < s.t1 - 1e-9);
-        if (seg2) assert.strictEqual(c.flip, seg2.flip);
+        if (seg2) assert.strictEqual(c.flip, seg2.variant === 'beckon' && isBeckonFront(c.name) ? false : seg2.flip);
       });
     }
   });
@@ -278,7 +279,8 @@ describe('catScene SVG', () => {
   });
 
   it('stays a reasonable size for a decoration', () => {
-    assert.ok(svg.length < 270000, `scene is ${svg.length} bytes`);
+    // (a scene in which a wanderer beckons has the eight frames of the lucky cat in its definitions as well: about 24 KB)
+    assert.ok(svg.length < 300000, `scene is ${svg.length} bytes`);
     const uri = sceneDataUri(plans, BASE.scale);
     assert.ok(uri.startsWith('data:image/svg+xml;charset=utf-8,'));
     assert.ok(!/["\\;{}<>]/.test(uri.slice(uri.indexOf(',') + 1)));
@@ -689,5 +691,265 @@ describe('Fighters (a fighting pair, over the code)', () => {
   it('differ from seed to seed (not the same fight every time)', () => {
     const scripts = new Set(SEEDS.map((seed) => kinds(pair(seed)[0]).join(' ')));
     assert.ok(scripts.size >= 20, `${scripts.size} different scripts`);
+  });
+});
+
+describe('wanderers beckon (over-code scene)', () => {
+  const SEEDS = Array.from({ length: 200 }, (_, i) => i + 1);
+  const wanderer = (seed: number, extra: { forceBeckon?: boolean; style?: CatStyle } = {}): CatPlan =>
+    planCat(mulberry32(seed), { ...BASE, style: extra.style ?? 'wanderer', coat: seed % COATS.length, forceBeckon: extra.forceBeckon });
+  const beckonSegs = (p: CatPlan) => p.segs.filter((s) => s.variant === 'beckon');
+  const sha = (s: string): string => createHash('sha256').update(s).digest('hex');
+
+  describe('choice of action', () => {
+    it('is one of the rarer wanderer moves: rarer than walking, sitting, hopping, lying and running, about as common as idling and swiping', () => {
+      const w = WANDER_WEIGHTS;
+      assert.ok(w.beckon > 0);
+      for (const k of ['sit', 'lie', 'walk', 'run', 'hop'] as const) assert.ok(w.beckon < w[k], `rarer than ${k}`);
+      assert.ok(w.beckon < w.idle && w.beckon < w.swipe && w.beckon >= w.idle / 2, 'a little rarer than the idle and the swipe (which are over in seconds)');
+      assert.deepStrictEqual([...WANDER_KINDS], ['sit', 'idle', 'lie', 'swipe', 'walk', 'run', 'hop', 'beckon']);
+    });
+
+    it('keeps the other actions as likely as before relative to each other', () => {
+      const total = WANDER_KINDS.reduce((n, k) => n + WANDER_WEIGHTS[k], 0);
+      const others = total - WANDER_WEIGHTS.beckon;
+      assert.strictEqual(others, 100, 'the old weights were percentages');
+      assert.deepStrictEqual(
+        { sit: 16, idle: 8, lie: 12, swipe: 8, walk: 20, run: 14, hop: 22 },
+        Object.fromEntries(WANDER_KINDS.filter((k) => k !== 'beckon').map((k) => [k, WANDER_WEIGHTS[k]]))
+      );
+    });
+
+    it('maps a roll to an action by weight, from the first kind to the last, with the beckon at the very end', () => {
+      assert.strictEqual(wanderKindFor(0), 'sit');
+      assert.strictEqual(wanderKindFor(0.9999999), 'beckon');
+      const total = WANDER_KINDS.reduce((n, k) => n + WANDER_WEIGHTS[k], 0);
+      let from = 0;
+      for (const k of WANDER_KINDS) {
+        const to = from + WANDER_WEIGHTS[k];
+        assert.strictEqual(wanderKindFor((from + 0.01) / total), k, `just after the start of ${k}`);
+        assert.strictEqual(wanderKindFor((to - 0.01) / total), k, `just before the end of ${k}`);
+        from = to;
+      }
+      const rand2 = mulberry32(6);
+      const seen = new Map<string, number>();
+      for (let i = 0; i < 100000; i++) {
+        const k = wanderKindFor(rand2());
+        seen.set(k, (seen.get(k) ?? 0) + 1);
+      }
+      for (const k of WANDER_KINDS) assert.ok(Math.abs((seen.get(k) ?? 0) / 100000 - WANDER_WEIGHTS[k] / total) < 0.006, `${k} share`);
+    });
+
+    it('beckons now and then in a real cycle: a good few cycles in 200 have one, some have two, and the share of time is that of an idle', () => {
+      const plans = SEEDS.map((s) => wanderer(s));
+      const have = plans.filter((p) => beckonSegs(p).length > 0).length;
+      assert.ok(have >= 40 && have <= 120, `${have} of 200 cycles beckon`);
+      assert.ok(plans.some((p) => beckonSegs(p).length >= 2), 'sometimes twice in a cycle');
+      const time = (v: string): number => plans.reduce((n, p) => n + p.segs.filter((s) => s.variant === v).reduce((m, s) => m + s.t1 - s.t0, 0), 0);
+      const total = plans.reduce((n, p) => n + p.duration, 0);
+      assert.ok(time('beckon') / total > 0.04 && time('beckon') / total < 0.11, `a beckon is ${((100 * time('beckon')) / total).toFixed(1)}% of the time`);
+      assert.ok(time('beckon') < time('sit') && time('beckon') < time('walk'));
+    });
+
+    it('never beckons twice in a row', () => {
+      for (const seed of SEEDS) {
+        const p = wanderer(seed);
+        p.segs.forEach((s, i) => {
+          if (s.variant === 'beckon' && i >= 2) {
+            // a beckon is preceded by its stroll (a walk), and the action before that was not a beckon
+            assert.strictEqual(p.segs[i - 1].variant, 'walk', `seed ${seed}`);
+            assert.notStrictEqual(p.segs[i - 2]?.variant, 'beckon', `seed ${seed}`);
+          }
+        });
+      }
+    });
+  });
+
+  describe('the plan', () => {
+    it('strolls a little way, stops and beckons for the whole sequence, on the floor, without moving', () => {
+      let seen = 0;
+      for (const seed of SEEDS) {
+        const p = wanderer(seed, { forceBeckon: true });
+        checkPlan(p, BASE.scale, BASE.heightPx);
+        const [first] = beckonSegs(p);
+        assert.ok(first, `seed ${seed}: forced`);
+        const i = p.segs.indexOf(first);
+        assert.strictEqual(p.segs[i - 1].variant, 'walk', 'it walks up to the spot first');
+        assert.ok(Math.abs(first.t1 - first.t0 - BECKON_SCENE_SECONDS) < 1e-9, 'the whole sequence');
+        assert.strictEqual(first.flip, p.segs[i - 1].flip, 'facing the way it was walking until it turns');
+        // on the spot, on the floor
+        const during = p.keys.filter((k) => k.t >= first.t0 - 1e-9 && k.t <= first.t1 + 1e-9);
+        assert.ok(during.length >= 2 && during.every((k) => k.y === 0 && k.p === during[0].p), 'stays put on the floor');
+        seen += beckonSegs(p).length;
+      }
+      assert.ok(seen >= SEEDS.length);
+    });
+
+    it('forced, every wanderer beckons as its first move: after the opening sit, a stroll and the beckon', () => {
+      for (const seed of SEEDS.slice(0, 60)) {
+        const p = wanderer(seed, { forceBeckon: true });
+        assert.deepStrictEqual(p.segs.slice(0, 3).map((s) => s.variant), ['sit', 'walk', 'beckon'], `seed ${seed}`);
+        assert.ok(p.segs[2].t0 < 8, 'soon');
+      }
+    });
+
+    it('a plan without the force can still be forced into the same shape of cycle (the loop still closes)', () => {
+      for (const seed of SEEDS.slice(0, 30)) {
+        const p = wanderer(seed, { forceBeckon: true });
+        assert.ok(Math.abs(p.keys[0].p - p.keys[p.keys.length - 1].p) < 1e-9);
+        assert.strictEqual(p.segs[0].flip, p.segs[p.segs.length - 1].flip);
+      }
+    });
+
+    it('only wanderers beckon (a fighter without a partner wanders, so it may, a pair never does)', () => {
+      for (const style of ['climber', 'bouncer', 'yarnChaser'] as const) {
+        for (const seed of SEEDS.slice(0, 40)) {
+          assert.strictEqual(beckonSegs(wanderer(seed, { style, forceBeckon: true })).length, 0, `${style} ${seed}`);
+        }
+      }
+      assert.ok(SEEDS.slice(0, 40).some((seed) => beckonSegs(wanderer(seed, { style: 'fighters' })).length > 0), 'a lone fighter wanders and may beckon');
+      assert.ok(SEEDS.slice(0, 40).every((seed) => beckonSegs(wanderer(seed, { style: 'fighters', forceBeckon: true })).length >= 1));
+      for (const seed of SEEDS.slice(0, 40)) {
+        const [a, b] = planPair(mulberry32(seed), { ...BASE, coats: [0, 1] });
+        assert.strictEqual(beckonSegs(a).length + beckonSegs(b).length, 0, 'a fighting pair never beckons');
+      }
+      // in a scene only the wanderers beckon, also when forced
+      for (const seed of SEEDS.slice(0, 20)) {
+        const styles: CatStyle[] = ['wanderer', 'climber', 'bouncer', 'yarnChaser', 'fighters', 'fighters', 'wanderer'];
+        const plans = planScene({ ...BASE, cats: styles.length, seed, styles, forceBeckon: true });
+        plans.forEach((p, i) => {
+          const wants = styles[i] === 'wanderer';
+          assert.strictEqual(beckonCount(p) >= 1, wants, `seed ${seed} cat ${i} (${styles[i]})`);
+        });
+      }
+    });
+
+    it('is not forced in a normal scene', () => {
+      const normal = SEEDS.slice(0, 80).map((seed) => planScene({ ...BASE, cats: 1, seed, styles: ['wanderer'] }));
+      const n = normal.filter(([p]) => beckonCount(p) > 0).length;
+      assert.ok(n > 5 && n < 70, `${n} of 80 single-wanderer scenes have a beckon`);
+    });
+
+    it('never hops into a wall (a hop that would land at the edge goes the other way)', () => {
+      for (const seed of SEEDS) {
+        const p = wanderer(seed);
+        for (const s of p.segs.filter((x) => x.variant === 'land')) {
+          const k = p.keys.find((q) => q.t >= s.t0 - 1e-9) as { p: number };
+          assert.ok(k.p > 0 && k.p < 1, `seed ${seed}: lands at ${k.p}`);
+        }
+      }
+    });
+  });
+
+  describe('the picture', () => {
+    const forced = (seed: number): CatPlan => wanderer(seed, { forceBeckon: true });
+
+    /** The cells shown during a beckon segment, tick by tick, and the frame the sequence has at each of them. */
+    function shownDuring(p: CatPlan): Array<{ shown: string; want: string }> {
+      const seg = beckonSegs(p)[0];
+      const tl = cellTimeline(p);
+      const out: Array<{ shown: string; want: string }> = [];
+      // (a segment that starts between two ticks is on from the next tick, counting from the nearest one, like every other move)
+      for (let i = Math.ceil(seg.t0 * SCENE_TICK_HZ - 1e-9); i < Math.ceil(seg.t1 * SCENE_TICK_HZ - 1e-9); i++) {
+        out.push({ shown: tl[i].name, want: BECKON_SCENE_FRAMES[Math.min(i - Math.round(seg.t0 * SCENE_TICK_HZ), BECKON_SCENE_FRAMES.length - 1)] });
+      }
+      return out;
+    }
+
+    it('shows the approved sequence tick by tick: own coat, flash, gold, three beckons, gold, flash, own coat', () => {
+      for (const seed of [3, 4, 5, 6, 7, 8]) {
+        const ticks = shownDuring(forced(seed));
+        assert.ok(ticks.length >= 45 && ticks.length <= 47, `${ticks.length} ticks`);
+        ticks.forEach((t, i) => assert.strictEqual(t.shown, t.want, `seed ${seed} tick ${i}`));
+        const order = ticks.map((t) => t.shown).filter((n, i, all) => n !== all[i - 1]);
+        assert.deepStrictEqual(order.slice(0, 7), ['standA', 'sitA', 'beckonTurn', 'beckonSit', 'beckonSitFlash', 'beckonSitGold', 'beckonRest']);
+        assert.deepStrictEqual(order.slice(-7), ['beckonRest', 'beckonSitGold', 'beckonSitFlash', 'beckonSit', 'beckonTurn', 'sitA', 'standA']);
+        assert.ok(order.includes('beckon0') && order.includes('beckon1') && order.includes('beckon2'));
+      }
+    });
+
+    it('beckons three times, in the 6 tick rhythm (up 2, folding 1, folded 2, folding 1)', () => {
+      const p = forced(4);
+      const seg = beckonSegs(p)[0];
+      const t0 = Math.round(seg.t0 * SCENE_TICK_HZ);
+      const names = cellTimeline(p).slice(t0 + 1, t0 + BECKON_SCENE_FRAMES.length - 1).map((c) => c.name);
+      const wave = names.slice(14 - 1, 14 - 1 + 18);
+      const cycle = ['beckon0', 'beckon0', 'beckon1', 'beckon2', 'beckon2', 'beckon1'];
+      assert.deepStrictEqual(wave, [...cycle, ...cycle, ...cycle]);
+    });
+
+    it('never mirrors the cat facing front, but mirrors the walk, the sit and the turn with the way it was walking', () => {
+      for (const seed of SEEDS.slice(0, 40)) {
+        const p = forced(seed);
+        const tl = cellTimeline(p);
+        p.segs.forEach((seg) => {
+          if (seg.variant !== 'beckon') return;
+          for (let i = Math.ceil(seg.t0 * SCENE_TICK_HZ); i < Math.min(tl.length, Math.floor(seg.t1 * SCENE_TICK_HZ)); i++) {
+            const c = tl[i];
+            assert.strictEqual(c.flip, isBeckonFront(c.name) ? false : seg.flip, `seed ${seed} tick ${i} ${c.name}`);
+          }
+        });
+      }
+      // both ways of walking happen
+      const flips = new Set(SEEDS.slice(0, 40).map((s) => beckonSegs(forced(s))[0].flip));
+      assert.deepStrictEqual([...flips].sort(), [false, true]);
+    });
+
+    it('fills the cycle with valid cells, one per tick, and the scene SVG defines the gold frames only when a cat beckons', () => {
+      const names = new Set(frameNames());
+      const p = forced(9);
+      for (const c of cellTimeline(p)) assert.ok(names.has(c.name) || /^chase[0-3]$/.test(c.name), c.name);
+      assert.strictEqual(cellTimeline(p).length, cycleTicks(p));
+      const cells = planCells([p]);
+      for (const f of ['beckonTurn', 'beckonSit', 'beckonSitFlash', 'beckonSitGold', 'beckonRest', 'beckon0', 'beckon1', 'beckon2']) assert.ok(cells.has(f), f);
+      const svg = buildSceneSvg([p], BASE.scale);
+      checkXml(svg);
+      for (const f of ['beckonSitFlash', 'beckon2']) assert.ok(svg.includes(`id="cell-${f}"`), f);
+      assert.ok(svg.includes('.cG{fill:#c8941a}') && svg.includes('.cR{fill:#e5484d}'), 'the golds are fixed colours');
+      // a scene without a beckon looks exactly as before: no gold in it
+      const plain = buildSceneSvg(planScene({ ...BASE, cats: 3, seed: 1, styles: ['climber', 'bouncer', 'yarnChaser'] }), BASE.scale);
+      assert.ok(!plain.includes('.cG{') && !plain.includes('cell-beckon') && !plain.includes('--R:'));
+    });
+
+    it('stays inside its own box and does not disturb the stepping of the other cells', () => {
+      // each tick's cell is part of the cat's own strip: the strip slides step-end at tick boundaries
+      const p = forced(11);
+      const svg = buildSceneSvg([p], BASE.scale);
+      const kf = /@keyframes f0\{(.*?)\}(?=\.f0\{)/.exec(svg);
+      assert.ok(kf);
+      const offsets = [...kf[1].matchAll(/([\d.]+)%\{/g)].map((m) => parseFloat(m[1]));
+      const D = cycleTicks(p) / SCENE_TICK_HZ;
+      for (const o of offsets) assert.ok(Math.abs((o / 100) * D * SCENE_TICK_HZ - Math.round((o / 100) * D * SCENE_TICK_HZ)) < 0.01, `change at ${o}% is on the clock`);
+    });
+  });
+
+  describe('every other style is exactly as it was before the beckon existed', () => {
+    // sha-256 of the plans (and the finished SVGs) the build before this feature made, 61f8ec3, for these seeds
+    const PINS = {
+      climber: 'dfb50e56edd17d1c9eeb2a69e554a4c97ae194e35806b44af988514b6c475694',
+      bouncer: '854f89f2fb882143d41150da33b5dd28531246fc09fada2888e51868066aca45',
+      yarnChaser: 'd7136700ae2eebc24e3e8fa9724cd66ae954c63ff26ecd8a120c124869195ab5',
+      scenes: '790939421cc01801944c210cb8d6a521ad3f6082ebf078d9d39e9c75b3b29b2d'
+    };
+
+    for (const style of ['climber', 'bouncer', 'yarnChaser'] as const) {
+      it(`${style}: the plans of 100 seeds are byte for byte the old ones, forced beckon or not`, () => {
+        const parts: string[] = [];
+        for (let seed = 1; seed <= 100; seed++) parts.push(JSON.stringify(planCat(mulberry32(seed), { ...BASE, style, coat: seed % 8 })));
+        assert.strictEqual(sha(parts.join('\n')), PINS[style]);
+        const forcedParts: string[] = [];
+        for (let seed = 1; seed <= 100; seed++) forcedParts.push(JSON.stringify(planCat(mulberry32(seed), { ...BASE, style, coat: seed % 8, forceBeckon: true })));
+        assert.strictEqual(forcedParts.join('\n'), parts.join('\n'));
+      });
+    }
+
+    it('whole scenes without wanderers (climbers, bouncers, yarn chasers, fighting pairs) draw the same SVG as before', () => {
+      const svgs: string[] = [];
+      for (let seed = 1; seed <= 40; seed++) {
+        const styles: CatStyle[] = ['climber', 'bouncer', 'yarnChaser', 'fighters', 'fighters', 'climber', 'bouncer'];
+        svgs.push(buildSceneSvg(planScene({ ...BASE, cats: 7, seed, styles }), BASE.scale));
+      }
+      assert.strictEqual(sha(svgs.join('\n')), PINS.scenes);
+    });
   });
 });
