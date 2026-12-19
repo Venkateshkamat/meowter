@@ -702,33 +702,45 @@ export function planCells(plans: readonly CatPlan[]): Set<string> {
 
 const pct = (v: number): string => String(Math.round(v * 100000) / 1000);
 
-interface CatCss {
+export interface CatCss {
   markup: string;
   css: string;
 }
 
+/** What a sprite does over one cycle of the scene clock: where it is, and which strip cell it shows at every tick. */
+export interface SpriteTrack {
+  keys: readonly Keyframe[];
+  /** Cycle length in clock ticks. */
+  ticks: number;
+  /** Seconds the whole cycle is shifted by. */
+  phase: number;
+  /** The cell shown at every tick of the cycle. */
+  timeline: readonly Cell[];
+  /** Inline CSS variables recolouring the sprite (cats); none for a sprite with fixed colours. */
+  vars?: string;
+}
+
 /**
- * One cat as markup + CSS: exactly TWO animations. The outer group moves (translate with percent of the width plus
- * a pixel correction); inside it a clipped window shows one cell of the cat's sprite strip, and the strip slides
- * (step-end) to pick the frame and facing. Both advance on the shared 12 Hz clock, so the overlay repaints only
- * when something changes, and the renderer has two animations per cat to service instead of dozens.
+ * One sprite as markup + CSS: exactly TWO animations. The outer group moves (translate with percent of the width plus
+ * a pixel correction); inside it a clipped window shows one cell of the sprite's strip, and the strip slides
+ * (step-end) to pick the frame and facing. Both advance on the shared 8 Hz clock, so the overlay repaints only
+ * when something changes, and the renderer has two animations per sprite to service instead of dozens.
  */
-function catMarkup(plan: CatPlan, scale: number, idx: number): CatCss {
+export function spriteMarkup(track: SpriteTrack, scale: number, idx: number): CatCss {
   const { c0, span } = sceneMetrics(scale);
-  const ticks = cycleTicks(plan);
+  const { ticks, timeline } = track;
   const D = ticks / SCENE_TICK_HZ;
-  const delay = -(Math.round(plan.phase * SCENE_TICK_HZ) / SCENE_TICK_HZ);
+  const delay = -(Math.round(track.phase * SCENE_TICK_HZ) / SCENE_TICK_HZ);
   const anim = (name: string): string => `animation:${name} ${f(D)}s step-end ${f(delay)}s infinite`;
   const box = FRAME_SIZE * scale;
 
-  const move = stepKeys(plan.keys, ticks).map((k) => {
+  const move = stepKeys(track.keys, ticks).map((k) => {
     const x = `calc(${f(k.p * 100)}% - ${f(c0 + k.p * span - (k.dx ?? 0))}px)`;
     const y = `calc(100% - ${f(k.y + FEET_ROWS * scale)}px)`;
     return `${pct(k.t / D)}%{transform:translate(${x},${y})}`;
   });
 
-  // Strip: one column per distinct (cell, facing) pair the cat shows.
-  const timeline = cellTimeline(plan);
+  // Strip: one column per distinct (cell, facing) pair the sprite shows.
   const columns = new Map<string, number>();
   for (const c of timeline) {
     const key = `${c.name}|${c.flip}`;
@@ -754,11 +766,26 @@ function catMarkup(plan: CatPlan, scale: number, idx: number): CatCss {
   const css =
     `@keyframes m${idx}{${move.join('')}}.m${idx}{${anim(`m${idx}`)}}` +
     `@keyframes f${idx}{${slide.join('')}}.f${idx}{${anim(`f${idx}`)}}`;
-  const vars = `${coatVars(plan.coat)};${yarnVars(plan.yarn)}`;
+  const style = track.vars ? ` style="${track.vars}"` : '';
   const markup =
-    `<g class="m${idx}"><svg width="${box}" height="${box}" style="${vars}"><g class="f${idx}">` +
+    `<g class="m${idx}"><svg width="${box}" height="${box}"${style}><g class="f${idx}">` +
     `<g transform="scale(${scale})">${strip}</g></g></svg></g>`;
   return { markup, css };
+}
+
+/** One cat as markup + CSS (see spriteMarkup), recoloured with its coat and yarn colour. */
+function catMarkup(plan: CatPlan, scale: number, idx: number): CatCss {
+  return spriteMarkup(
+    {
+      keys: plan.keys,
+      ticks: cycleTicks(plan),
+      phase: plan.phase,
+      timeline: cellTimeline(plan),
+      vars: `${coatVars(plan.coat)};${yarnVars(plan.yarn)}`
+    },
+    scale,
+    idx
+  );
 }
 
 /**

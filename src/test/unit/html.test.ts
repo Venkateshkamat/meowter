@@ -37,6 +37,12 @@ describe('buildBreakHtml', () => {
   it('passes the enabled styles', () => {
     assert.ok(html.includes('data-styles="climber,yarnChaser"'));
   });
+  it('asks for the cats unless the break is the visitor\'s', () => {
+    assert.ok(!html.includes('data-visitor'));
+    const visitor = buildBreakHtml({ cspSource: 'vscode-resource:', nonce, scriptUri: 'x.js', styleUri: 'x.css', catCount: 12, styles: ['climber'], visitor: true });
+    assert.ok(visitor.includes('data-visitor="1"'));
+    assert.ok(visitor.includes('data-cat-count="12"'), 'the settings still travel with the page');
+  });
   it('generates distinct nonces', () => {
     assert.notStrictEqual(makeNonce(), makeNonce());
   });

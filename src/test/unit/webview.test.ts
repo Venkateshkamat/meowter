@@ -3,7 +3,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
 import { pairBand } from '../../catStyles';
-import { COATS, CONTENT_MAX_COL, CONTENT_MIN_COL, FEET_ROWS, FRAME_SIZE, frameRgba } from '../../catArt';
+import { COATS, CONTENT_MAX_COL, CONTENT_MIN_COL, FEET_ROWS, FRAME_SIZE, frameNames, frameRgba } from '../../catArt';
+import { VISITOR_ACTIONS, VISITOR_ANIMATIONS, visitorFrameNames, visitorRgba } from '../../visitorArt';
 
 interface FakeEl {
   tag: string;
@@ -46,6 +47,8 @@ interface BootOpts {
   firstFrame?: number;
   /** The enabled styles, as the page passes them in data-styles (all styles when omitted). */
   styles?: string;
+  /** The page of a break that brings the visitor (data-visitor="1"). */
+  visitor?: boolean;
 }
 
 /** A checksum of pixel data, to tell which sprite frame an element is showing. */
@@ -77,7 +80,7 @@ function boot(width: number, height: number, catCount: number, opts: BootOpts = 
   let raf: ((t: number) => void) | undefined;
   let resizeListener: (() => void) | undefined;
   const els: FakeEl[] = [];
-  const posted: Array<{ type: string; cats?: number; styles?: string[] }> = [];
+  const posted: Array<{ type: string; cats?: number; styles?: string[]; visitors?: number }> = [];
   const errors: unknown[] = [];
   const mk = (tag: string): FakeEl & Record<string, unknown> => {
     const e = {
@@ -119,6 +122,7 @@ function boot(width: number, height: number, catCount: number, opts: BootOpts = 
   const body = mk('body');
   body.dataset.catCount = String(catCount);
   if (opts.styles !== undefined) body.dataset.styles = opts.styles;
+  if (opts.visitor) body.dataset.visitor = '1';
   const math = Object.create(Math) as Math;
   math.random = seeded(42);
   const win = {
@@ -143,7 +147,7 @@ function boot(width: number, height: number, catCount: number, opts: BootOpts = 
         public height: number
       ) {}
     },
-    acquireVsCodeApi: () => ({ postMessage: (m: { type: string; cats?: number; styles?: string[] }) => posted.push(m) }),
+    acquireVsCodeApi: () => ({ postMessage: (m: { type: string; cats?: number; styles?: string[]; visitors?: number }) => posted.push(m) }),
     Math: math,
     Map,
     Set,
@@ -653,6 +657,131 @@ describe('bundled webview script', () => {
       const onFloor = b.cats.filter((c) => b.pos(c)!.y === Math.round(floor));
       assert.ok(onFloor.length >= 3, `grounded cats sit on the new floor (${onFloor.length})`);
       assert.ok(b.cats.every((c) => b.pos(c)!.y <= floor + 1));
+    });
+  });
+  describe('the visitor page (a break that brings the visitor instead of the cats)', () => {
+    /** Checksums of every frame of one action. */
+    const actionChecksums = (action: (typeof VISITOR_ACTIONS)[number]): Set<string> => {
+      const out = new Set<string>();
+      for (const f of VISITOR_ANIMATIONS[action].frames) out.add(checksum(visitorRgba(f).data));
+      return out;
+    };
+    const allCatFrames = (): Set<string> => frameChecksums(...frameNames());
+    const visitorBoot = (w = 1000, h = 700) => boot(w, h, 6, { visitor: true });
+
+    it('is one animal and no cats, and says so when it is ready', () => {
+      const b = visitorBoot();
+      b.advance(1);
+      assert.strictEqual(b.cats.length, 1, 'one sprite on the page');
+      assert.strictEqual(JSON.stringify(b.posted), JSON.stringify([{ type: 'ready', cats: 0, styles: [], visitors: 1 }]));
+      assert.strictEqual(b.cats[0].width, FRAME_SIZE);
+      assert.strictEqual(b.cats[0].height, FRAME_SIZE);
+      assert.ok(b.cats[0].puts >= 1, 'a frame was drawn');
+      assert.ok(parseInt(b.cats[0].style.width, 10) >= FRAME_SIZE * 4, 'scaled up like a cat');
+      assert.strictEqual(b.els.filter((e) => e.className === 'ball').length, 0, 'no yarn');
+      assert.strictEqual(b.errors.length, 0);
+    });
+
+    it('ignores the cat count and the styles (they are for the cats)', () => {
+      const b = boot(1000, 700, 30, { visitor: true, styles: 'climber,bouncer' });
+      b.advance(2);
+      assert.strictEqual(b.cats.length, 1);
+      assert.deepStrictEqual(b.posted.map((m) => m.cats), [0]);
+    });
+
+    it('a page that is not the visitor\'s shows no visitor', () => {
+      const b = boot(1000, 700, 6);
+      b.advance(30);
+      assert.strictEqual(b.cats.length, 6);
+      const rabbit = new Set(visitorFrameNames().map((f) => checksum(visitorRgba(f).data)));
+      for (const c of b.cats) for (const shown of c.shown) assert.ok(!rabbit.has(shown), 'a rabbit frame on a cat page');
+      assert.strictEqual(b.posted[0].visitors, undefined);
+    });
+
+    it('only ever draws its own frames: never a cat', () => {
+      const b = visitorBoot();
+      b.advance(120);
+      const rabbit = new Set(visitorFrameNames().map((f) => checksum(visitorRgba(f).data)));
+      const cats = allCatFrames();
+      for (const shown of b.cats[0].shown) {
+        assert.ok(rabbit.has(shown), 'a frame that is not the rabbit\'s');
+        assert.ok(!cats.has(shown), 'a cat frame');
+      }
+    });
+
+    it('does all eight actions, one after the other, and nothing else', () => {
+      const b = visitorBoot();
+      b.advance(600);
+      const shown = b.cats[0].shown;
+      for (const action of VISITOR_ACTIONS) {
+        // every frame that belongs to the action alone (sit and zoom share none with each other)
+        const own = [...actionChecksums(action)].filter((c) => VISITOR_ACTIONS.every((o) => o === action || !actionChecksums(o).has(c)));
+        assert.ok(own.some((c) => shown.has(c)), `${action} was played`);
+      }
+      assert.strictEqual(b.errors.length, 0);
+    });
+
+    it('moves about inside the pane, on the floor, facing both ways', () => {
+      const W = 1000;
+      const H = 700;
+      const b = visitorBoot(W, H);
+      b.advance(240);
+      const t = b.track[0];
+      const scale = parseInt(b.cats[0].style.width, 10) / FRAME_SIZE;
+      assert.ok(t.minX >= -CONTENT_MIN_COL * scale - 1 && t.maxX <= W - (CONTENT_MAX_COL + 1) * scale + 1, `x ${t.minX}..${t.maxX}`);
+      assert.strictEqual(t.minY, t.maxY, 'always on the same floor line (the hops are drawn in the frames)');
+      assert.strictEqual(t.maxY, Math.round(H - FEET_ROWS * scale));
+      assert.ok(t.maxX - t.minX > 300, 'it travels across the pane');
+      assert.strictEqual(t.dirs.size, 2, 'it faces both ways');
+    });
+
+    it('never does the same thing twice in a row', () => {
+      const b = visitorBoot();
+      const sequence: string[] = [];
+      const frameAction = new Map<string, string>();
+      for (const a of VISITOR_ACTIONS) for (const f of VISITOR_ANIMATIONS[a].frames) frameAction.set(checksum(visitorRgba(f).data), a);
+      const cat = b.cats[0];
+      for (let i = 0; i < 60 * 300; i++) {
+        b.advance(1 / 60);
+        const a = frameAction.get(cat.current);
+        if (a && sequence[sequence.length - 1] !== a) sequence.push(a);
+      }
+      assert.ok(sequence.length > 20, `${sequence.length} actions in five minutes`);
+      // (zoom and sit share frames between neighbours only through their own names, so every change is a real change)
+      for (let i = 1; i < sequence.length; i++) assert.notStrictEqual(sequence[i], sequence[i - 1]);
+    });
+
+    it('follows the pane when it is resized, and stays on the new floor', () => {
+      const b = visitorBoot();
+      b.advance(5);
+      for (const [w, h] of [[700, 500], [1300, 900], [1000, 400]] as const) {
+        b.resize(w, h);
+        const scale = parseInt(b.cats[0].style.width, 10) / FRAME_SIZE;
+        const p = b.pos(b.cats[0])!;
+        assert.strictEqual(p.y, Math.round(h - FEET_ROWS * scale), `on the floor at ${w}x${h}`);
+        assert.ok(p.x >= -CONTENT_MIN_COL * scale - 1 && p.x <= w - (CONTENT_MAX_COL + 1) * scale + 1, `inside at ${w}x${h}`);
+        b.advance(20);
+        assert.strictEqual(b.errors.length, 0);
+      }
+    });
+
+    it('survives a drawing error and goes on (the error is logged once)', () => {
+      const b = visitorBoot();
+      b.advance(1);
+      b.cats[0].throwOnPut = true;
+      b.advance(20);
+      assert.strictEqual(b.errors.length, 1);
+      b.cats[0].throwOnPut = false;
+      const puts = b.cats[0].puts;
+      b.advance(5);
+      assert.ok(b.cats[0].puts > puts, 'drawing goes on once the problem is gone');
+    });
+
+    it('has no pause button either', () => {
+      const b = visitorBoot();
+      b.advance(1);
+      assert.ok(!b.els.some((e) => e.tag === 'button'));
+      assert.ok(b.posted.every((m) => m.type === 'ready'));
     });
   });
 });

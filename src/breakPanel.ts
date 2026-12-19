@@ -11,6 +11,8 @@ export interface WebviewReport {
   cats: number;
   /** The movement style of each cat in the tab. */
   styles: string[];
+  /** 1 when the tab shows the visitor instead of cats (then `cats` is 0), else 0. */
+  visitors: number;
 }
 
 /**
@@ -24,7 +26,7 @@ export class BreakPanel implements vscode.Disposable {
   private panel: vscode.WebviewPanel | undefined;
   /** Set right before a programmatic dispose so it is not treated as a user close. */
   private programmatic = new WeakSet<vscode.WebviewPanel>();
-  private report: WebviewReport = { ready: false, cats: 0, styles: [] };
+  private report: WebviewReport = { ready: false, cats: 0, styles: [], visitors: 0 };
   private readonly pauseEmitter = new vscode.EventEmitter<void>();
   readonly onDidRequestPause = this.pauseEmitter.event;
 
@@ -53,7 +55,7 @@ export class BreakPanel implements vscode.Disposable {
     return this.report;
   }
 
-  async show(catCount: number, styles: readonly CatStyle[]): Promise<void> {
+  async show(catCount: number, styles: readonly CatStyle[], visitor = false): Promise<void> {
     if (this.panel) {
       return;
     }
@@ -70,7 +72,7 @@ export class BreakPanel implements vscode.Disposable {
       }
     );
     this.panel = panel;
-    this.report = { ready: false, cats: 0, styles: [] };
+    this.report = { ready: false, cats: 0, styles: [], visitors: 0 };
 
     panel.webview.html = buildBreakHtml({
       cspSource: panel.webview.cspSource,
@@ -78,15 +80,17 @@ export class BreakPanel implements vscode.Disposable {
       scriptUri: panel.webview.asWebviewUri(vscode.Uri.joinPath(scriptRoot, 'cats.js')).toString(),
       styleUri: panel.webview.asWebviewUri(vscode.Uri.joinPath(mediaRoot, 'cats.css')).toString(),
       catCount,
-      styles
+      styles,
+      visitor
     });
 
-    panel.webview.onDidReceiveMessage((msg: { type?: string; cats?: number; styles?: unknown }) => {
+    panel.webview.onDidReceiveMessage((msg: { type?: string; cats?: number; styles?: unknown; visitors?: number }) => {
       if (msg?.type === 'ready') {
         this.report = {
           ready: true,
           cats: typeof msg.cats === 'number' ? msg.cats : 0,
-          styles: Array.isArray(msg.styles) ? msg.styles.filter((s): s is string => typeof s === 'string') : []
+          styles: Array.isArray(msg.styles) ? msg.styles.filter((s): s is string => typeof s === 'string') : [],
+          visitors: typeof msg.visitors === 'number' ? msg.visitors : 0
         };
       }
     });
