@@ -158,7 +158,7 @@ export function colorFor(coat: Coat, ch: string): string | undefined {
 // Parts (string grids)
 // ---------------------------------------------------------------------------------------------
 
-type Grid = readonly string[];
+export type Grid = readonly string[];
 
 const HEAD: Grid = [
   '.e.....e.',
@@ -232,7 +232,7 @@ const LEG_DIAG_BACK: Grid = ['..bb', '.bb.', 'fb..', 'f...'];
 // Composition
 // ---------------------------------------------------------------------------------------------
 
-interface Layer {
+export interface Layer {
   g: Grid;
   x: number;
   y: number;
@@ -242,16 +242,16 @@ interface Layer {
   ink?: boolean;
 }
 
-function render(layers: Layer[]): string[] {
+export function render(layers: Layer[]): string[] {
   return outline(paint(layers));
 }
 
-function blankCanvas(): string[][] {
+export function blankCanvas(): string[][] {
   return Array.from({ length: FRAME_SIZE }, () => Array<string>(FRAME_SIZE).fill('.'));
 }
 
 /** Paints the layers in order onto `cv` (a blank canvas by default), without the outer outline. */
-function paint(layers: Layer[], cv: string[][] = blankCanvas()): string[][] {
+export function paint(layers: Layer[], cv: string[][] = blankCanvas()): string[][] {
   const put = (x: number, y: number, ch: string): void => {
     if (x < 0 || y < 0 || x >= FRAME_SIZE || y >= FRAME_SIZE) {
       throw new Error(`sprite pixel out of frame at ${x},${y}`);
@@ -290,7 +290,7 @@ function paint(layers: Layer[], cv: string[][] = blankCanvas()): string[][] {
 }
 
 /** Adds the 1-pixel outline around everything painted. */
-function outline(cv: string[][]): string[] {
+export function outline(cv: string[][]): string[] {
   const out = cv.map((row) => row.slice());
   for (let y = 0; y < FRAME_SIZE; y++) {
     for (let x = 0; x < FRAME_SIZE; x++) {
@@ -948,7 +948,7 @@ export function yarnRgba(colorIndex: number, phase: number): RgbaImage {
   return gridRgba(yarnFrameGrid(phase), (ch) => yarnColorFor(colorIndex, ch));
 }
 
-function gridRgba(grid: readonly string[], color: (ch: string) => string | undefined): RgbaImage {
+export function gridRgba(grid: readonly string[], color: (ch: string) => string | undefined): RgbaImage {
   const height = grid.length;
   const width = grid[0].length;
   const data = new Uint8ClampedArray(width * height * 4);
@@ -1096,7 +1096,7 @@ export function yarnVars(colorIndex: number): string {
 }
 
 /** Pixel runs as one path per palette character, painted by the `.<prefix><char>` classes. */
-function classedPaths(grid: readonly string[], prefix: string): string {
+export function classedPaths(grid: readonly string[], prefix: string): string {
   const byChar = new Map<string, string[]>();
   for (let y = 0; y < grid.length; y++) {
     let x = 0;

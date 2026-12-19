@@ -51,3 +51,27 @@ function minimatchLike(pattern: string, file: string): boolean {
   const re = new RegExp('^' + pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*') + '$');
   return re.test(file);
 }
+
+describe('what the package says about itself', () => {
+  const read = (file: string): string => fs.readFileSync(path.resolve(__dirname, '../../../', file), 'utf8');
+
+  it('announces no surprise: no setting, command, menu, readme line or changelog line mentions it', () => {
+    for (const [name, text] of [['package.json', read('package.json')], ['README.md', read('README.md')], ['CHANGELOG.md', read('CHANGELOG.md')]]) {
+      assert.ok(!/rabbit|bunny|bunnies|visitor/i.test(text), `${name} must not mention the surprise`);
+    }
+  });
+
+  it('contributes exactly the settings and the one command it always did, nothing to switch the surprise on or off', () => {
+    assert.deepStrictEqual(Object.keys(pkg.contributes.configuration.properties).sort(), [
+      'meowter.breakIntervalMinutes',
+      'meowter.catCount',
+      'meowter.companionCoat',
+      'meowter.cursorCat',
+      'meowter.gutterCat',
+      'meowter.idleThresholdMinutes',
+      'meowter.styles'
+    ]);
+    assert.deepStrictEqual(pkg.contributes.commands.map((c: { command: string }) => c.command), ['meowter.setBreakInterval']);
+    assert.deepStrictEqual(Object.keys(pkg.contributes).sort(), ['commands', 'configuration']);
+  });
+});

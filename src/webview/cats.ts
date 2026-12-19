@@ -1,12 +1,12 @@
 /* Runs inside the break webview. Compiled separately (DOM lib); scripts/bundle-webview.js
    prepends the shared cat art (src/catArt.ts) as the global `CatArt` and the shared
-   style assignment (src/catStyles.ts) as `CatStyles`. */
-declare function acquireVsCodeApi(): { postMessage(message: unknown): void };
-declare const CatArt: typeof import('../catArt');
-declare const CatStyles: typeof import('../catStyles');
+   style assignment (src/catStyles.ts) as `CatStyles` (see globals.d.ts). */
 type CatStyle = import('../catStyles').CatStyle;
 
 (function () {
+  if (document.body.dataset.visitor === '1') {
+    return; // this break has no cats (visitor.ts runs the page instead)
+  }
   const vscodeApi = acquireVsCodeApi();
 
   type State =

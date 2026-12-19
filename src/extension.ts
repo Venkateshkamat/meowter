@@ -30,6 +30,7 @@ import {
   validateIntervalInput
 } from './timer';
 import { exportsForMode } from './testApi';
+import { ensureSalt, isVisitorBreak } from './visitor';
 
 /** One counting tick per second, only while this window is focused or a break is showing. */
 const TICK_MS = 1000;
@@ -85,6 +86,12 @@ export interface MeowterTestApi {
   /** Command run when the status bar item is clicked (the pause command during a break, else the settings). */
   getStatusBarCommand(): string | undefined;
   getStatusBarTooltip(): string;
+  /** Forces the next breaks to bring the visitor (true) or the cats (false); undefined goes back to the real choice. */
+  forceVisitor(on: boolean | undefined): void;
+  /** Whether the break showing now (this window's surfaces) brings the visitor. */
+  isVisitorBreak(): boolean;
+  /** Whether the break with this id brings the visitor, by the real choice (the one every window makes). */
+  visitorChoice(breakId: number): boolean;
 }
 
 export const PAUSE_COMMAND = 'meowter.pause';
@@ -131,6 +138,11 @@ let shutdown: (() => Promise<void>) | undefined;
 export async function activate(context: vscode.ExtensionContext): Promise<MeowterTestApi | undefined> {
   const store = new SharedStateStore(context.globalStorageUri.fsPath);
   await store.ensureDir();
+  // The salt the choice of visitor breaks is mixed with: one per install, the same in every window (see visitor.ts).
+  const visitorSalt = await ensureSalt(context.globalStorageUri.fsPath);
+  /** The real choice for a break id: the same in every window, as it depends on shared data only. */
+  const chooseVisitor = (breakId: number): boolean => visitorSalt !== undefined && isVisitorBreak(breakId, visitorSalt);
+  let visitorOverride: boolean | undefined;
   // A file that cannot be read now is not "no state": start fresh in memory and let the first refresh adopt the real one.
   const core = new SharedTimer(
     store,
@@ -158,6 +170,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<Meowte
   };
   let notifier: Notifier = vscodeNotifier;
   let breakMode: 'overlay' | 'tab' | undefined;
+  /** Whether the break showing now brings the visitor instead of the cats (decided from its id, see chooseVisitor). */
+  let breakVisitor = false;
+  /** What the open break tab was opened with. */
+  let panelVisitor = false;
   let noticedBreakId: number | undefined;
   let noEditorTimer: ReturnType<typeof setTimeout> | undefined;
   const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
@@ -223,6 +239,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Meowte
     updateCompanions();
     if (state.breakActive) {
       showNotice(state.breakId);
+      breakVisitor = visitorOverride ?? chooseVisitor(state.breakId);
       if (!breakMode) {
         // Cats over the visible editors, or the cat tab when none is visible.
         breakMode = CatOverlay.candidates().length > 0 ? 'overlay' : 'tab';
@@ -233,12 +250,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<Meowte
         breakMode = 'tab';
       }
       if (breakMode === 'overlay') {
-        overlay.start(() => ({ catCount: settings.catCount, styles: settings.styles }));
-      } else if (!breakPanel.isOpen) {
-        await breakPanel.show(settings.catCount, settings.styles);
+        overlay.start(() => ({ catCount: settings.catCount, styles: settings.styles, visitor: breakVisitor }));
+      } else {
+        if (breakPanel.isOpen && panelVisitor !== breakVisitor) {
+          // The next break replaced this one without this window seeing a break-free state in between.
+          await breakPanel.close();
+        }
+        if (!breakPanel.isOpen) {
+          panelVisitor = breakVisitor;
+          await breakPanel.show(settings.catCount, settings.styles, breakVisitor);
+        }
       }
     } else {
       breakMode = undefined;
+      breakVisitor = false;
       // Break ids can start over (the file was deleted): the next break must be announced even with an id seen before.
       noticedBreakId = undefined;
       overlay.stop();
@@ -597,7 +622,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<Meowte
     },
     getBreakMode: () => breakMode,
     getStatusBarCommand: () => (typeof statusBar.command === 'string' ? statusBar.command : statusBar.command?.command),
-    getStatusBarTooltip: () => String(statusBar.tooltip ?? '')
+    getStatusBarTooltip: () => String(statusBar.tooltip ?? ''),
+    forceVisitor: (on) => {
+      visitorOverride = on;
+    },
+    isVisitorBreak: () => breakVisitor,
+    visitorChoice: chooseVisitor
   });
 }
 

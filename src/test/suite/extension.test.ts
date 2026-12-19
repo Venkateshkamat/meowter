@@ -9,6 +9,8 @@ import { assignStyles, enabledStyles, STYLE_NAMES } from '../../catStyles';
 import { hopOutSteps, stepsDurationMs } from '../../gutterCatLayout';
 import { computeLineHeight, overlayWidthPx } from '../../overlayLayout';
 import { EXTENSION_MODE_TEST } from '../../testApi';
+import { isVisitorBreak, SALT_FILE } from '../../visitor';
+import { VISITOR_PALETTE } from '../../visitorArt';
 
 const EXT_ID = 'venkateshkamat.meowter-cats';
 const NOTICE_MESSAGE = 'Time for a break 🐱';
@@ -51,12 +53,7 @@ function assertInsideEditor(m: OverlayMeasure): void {
  * (MEOWTER_CDP_PORT). Returns undefined when that is not available.
  */
 async function measureOverlays(): Promise<OverlayMeasure[] | undefined> {
-  const port = process.env.MEOWTER_CDP_PORT;
-  const WS = (globalThis as unknown as { WebSocket?: new (url: string) => any }).WebSocket;
-  if (!port || !WS) {
-    return undefined;
-  }
-  const expression = `JSON.stringify([...document.querySelectorAll('[class*="ced-"]')]
+  return cdpList<OverlayMeasure>(`JSON.stringify([...document.querySelectorAll('[class*="ced-"]')]
     .filter((e) => /svg/.test(getComputedStyle(e).backgroundImage))
     .map((e) => {
       const cs = getComputedStyle(e); const r = e.getBoundingClientRect();
@@ -65,7 +62,28 @@ async function measureOverlays(): Promise<OverlayMeasure[] | undefined> {
       return { vw: window.innerWidth, w: r.width, x: r.x, h: r.height, viewOverlaysW: vo.getBoundingClientRect().width, editorX: er.x, editorW: er.width,
         pe: cs.pointerEvents, pos: cs.position, z: cs.zIndex,
         hscroll: [...ed.querySelectorAll('.scrollbar.horizontal')].map((h) => h.className + '|' + getComputedStyle(h).visibility) };
-    }))`;
+    }))`);
+}
+
+/** The SVG pictures (decoded) the overlay elements of the real DOM show; undefined when DevTools is not available. */
+async function overlayPictures(): Promise<string[] | undefined> {
+  return cdpList<string>(`JSON.stringify([...document.querySelectorAll('[class*="ced-"]')]
+    .map((e) => getComputedStyle(e).backgroundImage)
+    .filter((bg) => /svg/.test(bg))
+    .map((bg) => decodeURIComponent(bg.slice(bg.indexOf(',') + 1, bg.lastIndexOf('"')))))`);
+}
+
+/**
+ * Evaluates `expression` (which returns a JSON array as text) in the editor's own window through the DevTools endpoint
+ * the test runner enables (MEOWTER_CDP_PORT). Resolves with the first non-empty array of any page, an empty one if
+ * there is none, and undefined when DevTools is not available.
+ */
+async function cdpList<T>(expression: string): Promise<T[] | undefined> {
+  const port = process.env.MEOWTER_CDP_PORT;
+  const WS = (globalThis as unknown as { WebSocket?: new (url: string) => any }).WebSocket;
+  if (!port || !WS) {
+    return undefined;
+  }
   const targets = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()) as Array<{ type: string; webSocketDebuggerUrl: string }>;
   for (const target of targets.filter((t) => t.type === 'page')) {
     const result = await new Promise<string | undefined>((resolve) => {
@@ -89,7 +107,7 @@ async function measureOverlays(): Promise<OverlayMeasure[] | undefined> {
         resolve(undefined);
       };
     });
-    const list = result ? (JSON.parse(result) as OverlayMeasure[]) : [];
+    const list = result ? (JSON.parse(result) as T[]) : [];
     if (list.length > 0) {
       return list;
     }
@@ -203,11 +221,14 @@ suite('Meowter extension', () => {
   setup(async () => {
     notifier = new FakeNotifier();
     api.setNotifier(notifier);
+    // One break in ten brings something other than cats; the tests about cats must not depend on the dice.
+    api.forceVisitor(false);
     await api.pause();
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
   });
 
   teardown(async () => {
+    api.forceVisitor(false);
     await api.pause();
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     for (const f of fs.readdirSync(workspaceDir())) {
@@ -218,6 +239,7 @@ suite('Meowter extension', () => {
   });
 
   suiteTeardown(async () => {
+    api.forceVisitor(undefined);
     await api.pause();
     api.setNotifier(undefined);
   });
@@ -1160,6 +1182,229 @@ suite('Meowter extension', () => {
       await api.tickNow();
       await waitFor(() => !api.getOverlayState().active, 'decorations removed by shared state');
       assert.strictEqual(api.getState().breakId, state.breakId);
+    });
+  });
+
+  suite('a different visitor', () => {
+    /** The first break id after `from` the real choice (shared data only) gives (or does not give) the visitor. */
+    function idWhere(visitor: boolean, from: number): number {
+      for (let id = from + 1; id < from + 5000; id++) {
+        if (api.visitorChoice(id) === visitor) return id;
+      }
+      throw new Error('no such break id');
+    }
+
+    /** Another window starting (or ending) a break, as it shows in the shared file. */
+    function writeBreak(breakId: number, active: boolean): void {
+      const state = api.getState();
+      fs.writeFileSync(
+        api.getStateFilePath(),
+        JSON.stringify({ ...state, activeMs: active ? 50 * 60_000 : 0, breakActive: active, breakId, updatedAt: Date.now() })
+      );
+    }
+
+    test('over the code every editor gets exactly one and no cats; pausing removes it like the cats', async () => {
+      await openCode('meowter-test-a.ts', 80);
+      await openCode('meowter-test-b.ts', 80, vscode.ViewColumn.Beside);
+      const cfg = vscode.workspace.getConfiguration('meowter');
+      await cfg.update('catCount', 30, vscode.ConfigurationTarget.Global);
+      try {
+        api.forceVisitor(true);
+        await api.startBreakNow();
+        assert.strictEqual(api.getBreakMode(), 'overlay');
+        assert.strictEqual(api.isBreakPanelOpen(), false);
+        assert.strictEqual(api.isVisitorBreak(), true);
+        await waitFor(() => api.getOverlayState().editors.length === 2, 'both editors decorated');
+        const overlay = api.getOverlayState();
+        for (const e of overlay.editors) {
+          assert.strictEqual(e.visitors, 1, 'one visitor per editor');
+          assert.strictEqual(e.cats, 0, 'no cats');
+          assert.deepStrictEqual(e.styles, []);
+        }
+        assert.strictEqual(overlay.typesCreated - overlay.typesDisposed, 2, 'one decoration per editor');
+        assert.strictEqual(notifier.calls.length, 1, 'announced like any break');
+        await api.pause();
+        const after = api.getOverlayState();
+        assert.strictEqual(after.active, false);
+        assert.strictEqual(after.editors.length, 0);
+        assert.strictEqual(after.typesCreated, after.typesDisposed, 'every decoration type was disposed');
+        assert.strictEqual(api.getState().breakActive, false);
+        assert.strictEqual(api.isVisitorBreak(), false);
+      } finally {
+        await cfg.update('catCount', undefined, vscode.ConfigurationTarget.Global);
+      }
+    });
+
+    test('in the cat tab there is one and no cats; closing the tab pauses like the cat tab', async () => {
+      api.forceVisitor(true);
+      await api.startBreakNow();
+      assert.strictEqual(api.getBreakMode(), 'tab');
+      assert.strictEqual(api.isBreakPanelOpen(), true);
+      await waitFor(() => api.getWebviewReport().ready, 'the tab to be ready');
+      const report = api.getWebviewReport();
+      assert.strictEqual(report.visitors, 1);
+      assert.strictEqual(report.cats, 0);
+      assert.deepStrictEqual(report.styles, []);
+      assert.strictEqual(notifier.calls.length, 1);
+      await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+      await waitFor(() => !api.getState().breakActive, 'closing the tab paused');
+      assert.strictEqual(api.isBreakPanelOpen(), false);
+    });
+
+    test('a normal break is unchanged: the cats of the settings, no visitor, over the code and in the tab', async () => {
+      api.forceVisitor(false);
+      const want = vscode.workspace.getConfiguration('meowter').get<number>('catCount') ?? 6;
+      await openCode('meowter-test-a.ts', 80);
+      await api.startBreakNow();
+      assert.strictEqual(api.isVisitorBreak(), false);
+      const info = api.getOverlayState().editors[0];
+      assert.strictEqual(info.cats, want);
+      assert.strictEqual(info.visitors, 0);
+      assert.strictEqual(info.styles.length, want);
+      await api.pause();
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      await api.startBreakNow();
+      assert.strictEqual(api.getBreakMode(), 'tab');
+      await waitFor(() => api.getWebviewReport().ready, 'the tab to be ready');
+      assert.strictEqual(api.getWebviewReport().cats, want);
+      assert.strictEqual(api.getWebviewReport().visitors, 0);
+    });
+
+    test('the pause button (status bar, notification) and the command end it like any break', async () => {
+      await openCode('meowter-test-a.ts', 60);
+      api.forceVisitor(true);
+      await api.startBreakNow();
+      assert.strictEqual(api.getStatusBarText(), BREAK_STATUS);
+      assert.strictEqual(api.getStatusBarCommand(), 'meowter.pause');
+      assert.strictEqual(api.getOverlayState().editors[0].visitors, 1);
+      await vscode.commands.executeCommand('meowter.pause');
+      await waitFor(() => !api.getState().breakActive, 'the pause command ended the break');
+      await waitFor(() => !api.getOverlayState().active, 'the visitor was removed');
+      assert.strictEqual(api.getState().activeMs, 0, 'the timer starts over');
+      // ...and by the notification button
+      await api.startBreakNow();
+      assert.strictEqual(api.getOverlayState().editors[0].visitors, 1);
+      notifier.calls[notifier.calls.length - 1].resolve(NOTICE_BUTTON);
+      await waitFor(() => !api.getState().breakActive, 'the notification button ended the break');
+      await waitFor(() => !api.getOverlayState().active, 'the visitor was removed again');
+    });
+
+    test('the choice comes from shared data only: the break id and the salt file next to the shared state file', async () => {
+      const saltFile = path.join(path.dirname(api.getStateFilePath()), SALT_FILE);
+      assert.ok(fs.existsSync(saltFile), 'the salt file exists');
+      const salt = Number(fs.readFileSync(saltFile, 'utf8'));
+      assert.ok(Number.isInteger(salt));
+      // Another window of this install reads the same file, so it makes the same choice for every break.
+      let yes = 0;
+      for (let id = 1; id <= 2000; id++) {
+        assert.strictEqual(api.visitorChoice(id), isVisitorBreak(id, salt), `break ${id}`);
+        if (api.visitorChoice(id)) yes++;
+      }
+      assert.ok(yes >= 100 && yes <= 300, `${yes} of 2000 breaks`);
+    });
+
+    test('a break another window starts brings the visitor, or not, exactly as the shared data says, over the code', async () => {
+      await openCode('meowter-test-a.ts', 60);
+      api.forceVisitor(undefined);
+      const yes = idWhere(true, api.getState().breakId);
+      writeBreak(yes, true);
+      await waitFor(() => api.getOverlayState().editors.length === 1, 'the break from the other window', 8000);
+      assert.strictEqual(api.getState().breakId, yes);
+      assert.strictEqual(api.isVisitorBreak(), true);
+      assert.deepStrictEqual([api.getOverlayState().editors[0].visitors, api.getOverlayState().editors[0].cats], [1, 0]);
+      // It ends, and the next break the data does not choose brings the cats.
+      writeBreak(yes, false);
+      await waitFor(() => !api.getOverlayState().active, 'the end of the break', 8000);
+      const no = idWhere(false, yes);
+      writeBreak(no, true);
+      await waitFor(() => api.getOverlayState().editors.length === 1, 'the next break', 8000);
+      assert.strictEqual(api.isVisitorBreak(), false);
+      assert.deepStrictEqual([api.getOverlayState().editors[0].visitors, api.getOverlayState().editors[0].cats > 0], [0, true]);
+    });
+
+    test('the same in the cat tab', async () => {
+      api.forceVisitor(undefined);
+      const yes = idWhere(true, api.getState().breakId);
+      writeBreak(yes, true);
+      await waitFor(() => api.isBreakPanelOpen(), 'the cat tab for the other window\'s break', 8000);
+      await waitFor(() => api.getWebviewReport().ready, 'the tab to be ready');
+      assert.deepStrictEqual([api.getWebviewReport().visitors, api.getWebviewReport().cats], [1, 0]);
+      writeBreak(yes, false);
+      await waitFor(() => !api.isBreakPanelOpen(), 'the end of the break', 8000);
+      const no = idWhere(false, yes);
+      writeBreak(no, true);
+      await waitFor(() => api.isBreakPanelOpen(), 'the next break\'s tab', 8000);
+      await waitFor(() => api.getWebviewReport().ready, 'the tab to be ready again');
+      assert.strictEqual(api.getWebviewReport().visitors, 0);
+      assert.ok(api.getWebviewReport().cats > 0);
+    });
+
+    test('one break straight after another, with no break-free state seen in between, shows the right thing', async () => {
+      api.forceVisitor(undefined);
+      const yes = idWhere(true, api.getState().breakId);
+      writeBreak(yes, true);
+      await waitFor(() => api.isBreakPanelOpen(), 'the first break\'s tab', 8000);
+      await waitFor(() => api.getWebviewReport().ready && api.getWebviewReport().visitors === 1, 'the visitor tab');
+      const no = idWhere(false, yes);
+      writeBreak(no, true); // the next break, written before this window ever saw the first one end
+      await waitFor(() => api.getState().breakId === no, 'the second break', 8000);
+      await waitFor(() => api.getWebviewReport().ready && api.getWebviewReport().visitors === 0 && api.getWebviewReport().cats > 0, 'the cats\' tab replaced the visitor\'s', 8000);
+      assert.strictEqual(api.isBreakPanelOpen(), true);
+    });
+
+    test('the choice does not change while the break goes on: ticks, a settings change and the move to the cat tab', async () => {
+      await openCode('meowter-test-a.ts', 60);
+      api.forceVisitor(undefined);
+      const yes = idWhere(true, api.getState().breakId);
+      writeBreak(yes, true);
+      await waitFor(() => api.getOverlayState().editors.length === 1, 'the break', 8000);
+      const cfg = vscode.workspace.getConfiguration('meowter');
+      try {
+        for (let i = 0; i < 3; i++) {
+          await api.tickNow();
+          assert.strictEqual(api.isVisitorBreak(), true);
+        }
+        await cfg.update('catCount', 12, vscode.ConfigurationTarget.Global);
+        await new Promise((r) => setTimeout(r, 600));
+        assert.deepStrictEqual([api.getOverlayState().editors[0].visitors, api.getOverlayState().editors[0].cats], [1, 0]);
+        // Every editor closed: the break moves to the cat tab, and the visitor goes with it.
+        await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+        await waitFor(() => api.getBreakMode() === 'tab', 'the cat tab', 10000);
+        await waitFor(() => api.getWebviewReport().ready, 'the tab to be ready');
+        assert.deepStrictEqual([api.getWebviewReport().visitors, api.getWebviewReport().cats], [1, 0]);
+        assert.strictEqual(api.getState().breakId, yes);
+      } finally {
+        await cfg.update('catCount', undefined, vscode.ConfigurationTarget.Global);
+      }
+    });
+
+    test('over the code the real DOM shows exactly one white animal per editor, no cat (real DOM)', async function () {
+      requireFocusedWindow(this);
+      await openCode('meowter-test-a.ts', 80);
+      await openCode('meowter-test-b.ts', 80, vscode.ViewColumn.Beside);
+      api.forceVisitor(true);
+      await api.startBreakNow();
+      let pictures: string[] | undefined;
+      const start = Date.now();
+      do {
+        pictures = await overlayPictures();
+        if (pictures === undefined) {
+          console.log('DevTools endpoint not available; skipping the DOM check');
+          return this.skip();
+        }
+        if (pictures.length < 2) {
+          await new Promise((r) => setTimeout(r, 300));
+        }
+      } while (pictures.length < 2 && Date.now() - start < 15000);
+      assert.strictEqual(pictures.length, 2, 'one picture per editor');
+      for (const svg of pictures) {
+        assert.strictEqual((svg.match(/<g class="m\d+">/g) ?? []).length, 1, 'one animal in the picture');
+        assert.ok(svg.includes('#f6f2ec'), 'it is white');
+        assert.ok(!svg.includes('var('), 'no cat coat');
+        for (const colour of svg.match(/#[0-9a-f]{6}/g) ?? []) {
+          assert.ok(Object.values(VISITOR_PALETTE).includes(colour), `${colour} is in the animal's palette`);
+        }
+      }
     });
   });
 
