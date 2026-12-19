@@ -257,8 +257,12 @@ export function planCat(
     const n = 1 + Math.floor(rand() * 3);
     for (let i = 0; i < n; i++) {
       const h = Math.max(12, range(18, HOP_MAX_ROWS) * s);
-      const dir = rand() < 0.5 ? -1 : 1;
-      tl.arc(h, clamp(tl.cur.p + dir * arcStep(h, range(0.02, 0.08)), 0, 1), gravity);
+      let dir = rand() < 0.5 ? -1 : 1;
+      const step = arcStep(h, range(0.02, 0.08));
+      // Hop away from a wall rather than into it (a wanderer never goes all the way to a wall).
+      const to = tl.cur.p + dir * step;
+      if (to < 0.02 || to > 0.98) dir = dir === 1 ? -1 : 1;
+      tl.arc(h, clamp(tl.cur.p + dir * step, 0, 1), gravity);
       tl.hold('land', 0.28);
     }
   };

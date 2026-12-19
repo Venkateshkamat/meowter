@@ -317,6 +317,20 @@ describe('movement styles (over-code scene)', () => {
     }
   });
 
+  it('wanderer: a hop that would land against a wall goes the other way', () => {
+    const seeds = Array.from({ length: 300 }, (_, i) => i + 1);
+    let landings = 0;
+    for (const seed of seeds) {
+      const p = planCat(mulberry32(seed), { ...BASE, style: 'wanderer', coat: seed % COATS.length });
+      for (const s of p.segs.filter((x) => x.variant === 'land')) {
+        const k = p.keys.find((q) => q.t >= s.t0 - 1e-9) as { p: number };
+        assert.ok(k.p >= 0.02 - 1e-9 && k.p <= 0.98 + 1e-9, `seed ${seed}: lands at ${k.p}`);
+        landings++;
+      }
+    }
+    assert.ok(landings > 300, `${landings} landings checked`);
+  });
+
   it('climber: runs to a wall, climbs, hangs, comes down or drops, with floor moves in between', () => {
     const plans = plansOf('climber');
     for (const p of plans) {
