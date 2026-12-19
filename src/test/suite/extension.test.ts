@@ -2254,6 +2254,170 @@ suite('Meowter extension', () => {
       });
     });
 
+    suite('during a break with a visitor', () => {
+      /** The gutter cat is gone and left nothing behind: no type, no timer, nothing in the DOM. */
+      async function assertGone(what: string): Promise<void> {
+        const state = cat();
+        assert.strictEqual(state.visible, false, `${what}: not shown`);
+        assert.strictEqual(state.line, undefined, `${what}: no line`);
+        assert.strictEqual(state.svg, undefined, `${what}: no picture`);
+        assert.strictEqual(state.phase, 'stopped', `${what}: stopped`);
+        assert.strictEqual(state.timers, 0, `${what}: no timer`);
+        assert.strictEqual(state.typesCreated, state.typesDisposed, `${what}: every decoration type disposed`);
+        const cats = await measureGutter();
+        if (cats !== undefined && vscode.window.state.focused) {
+          assert.strictEqual(cats.length, 0, `${what}: no cat in the DOM`);
+        }
+      }
+
+      /** Another window's break, as it shows in the shared file (the break id is what the next break is told apart by). */
+      function writeBreak(breakId: number): void {
+        fs.writeFileSync(
+          api.getStateFilePath(),
+          JSON.stringify({ ...api.getState(), activeMs: 50 * 60_000, breakActive: true, breakId, updatedAt: Date.now() })
+        );
+      }
+
+      test('over the code it is gone for the break, with nothing left behind, and is back resting after the pause', async () => {
+        const editor = await openAtTop('meowter-test-a.ts', 60);
+        await withGutterCat(undefined, async () => {
+          await waitFor(atRest, 'cat at rest');
+          const line = cat().line;
+          api.forceVisitor(true);
+          await api.startBreakNow();
+          assert.strictEqual(api.getBreakMode(), 'overlay');
+          assert.strictEqual(api.isVisitorBreak(), true);
+          await waitFor(() => !cat().visible, 'the cat is gone for this break');
+          await assertGone('start of the break');
+          assert.strictEqual(api.playGutterCatBurst('blink'), false, 'nothing plays');
+          // Nothing brings it back while the break goes on: ticks, a coat change, a setting change, a scroll.
+          const cfg = vscode.workspace.getConfiguration('meowter');
+          await api.tickNow();
+          await cfg.update('companionCoat', 'siamese', vscode.ConfigurationTarget.Global);
+          await cfg.update('gutterCat', false, vscode.ConfigurationTarget.Global);
+          await cfg.update('gutterCat', true, vscode.ConfigurationTarget.Global);
+          editor.revealRange(new vscode.Range(30, 0, 30, 0), vscode.TextEditorRevealType.AtTop);
+          await new Promise((r) => setTimeout(r, 1200));
+          await assertGone('later in the break');
+          assert.strictEqual(cat().coat, 'siamese', 'it follows the setting meanwhile');
+          assert.strictEqual(cat().enabled, false);
+          await api.pause();
+          await waitFor(atRest, 'the cat is back after the pause');
+          assert.strictEqual(cat().uri, editor.document.uri.toString());
+          assert.strictEqual(cat().coat, 'siamese', 'in the coat chosen meanwhile');
+          assert.strictEqual(cat().pose, 'sit');
+          assert.ok(inView(editor, cat().line as number), `on a visible line (was ${line})`);
+          await waitFor(settled, 'resting with its scheduler running');
+          assert.strictEqual(cat().typesCreated - cat().typesDisposed, 1, 'one picture alive');
+          const cats = await measureGutter();
+          if (cats !== undefined && vscode.window.state.focused) {
+            assert.strictEqual(cats.length, 1, 'one cat in the DOM again');
+          }
+          assert.strictEqual(api.isVisitorBreak(), false);
+          await api.tickNow();
+          assert.strictEqual(cat().visible, true, 'it stays after more ticks');
+        });
+      });
+
+      test('in the cat tab it is gone too, and back after the pause (ordinary breaks in the tab keep it)', async () => {
+        await withGutterCat(undefined, async () => {
+          // A break that starts with no editor shown is a cat tab break; an editor opened beside it gets the cat or not.
+          api.forceVisitor(true);
+          await api.startBreakNow();
+          assert.strictEqual(api.getBreakMode(), 'tab');
+          await waitFor(() => api.getWebviewReport().ready && api.getWebviewReport().visitors === 1, 'the visitor tab');
+          const editor = await openAtTop('meowter-test-a.ts', 60, vscode.ViewColumn.Beside);
+          await new Promise((r) => setTimeout(r, 1000));
+          assert.strictEqual(api.getBreakMode(), 'tab', 'the tab stays the surface');
+          assert.strictEqual(api.isBreakPanelOpen(), true);
+          await assertGone('visitor tab with an editor beside it');
+          await api.pause();
+          await waitFor(atRest, 'the cat is back after the pause');
+          assert.strictEqual(cat().uri, editor.document.uri.toString());
+          await waitFor(settled, 'with its scheduler running');
+          // The same with the cats' tab: the editor beside it has its cat.
+          await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+          await waitFor(() => !cat().visible, 'no editor, no cat');
+          api.forceVisitor(false);
+          await api.startBreakNow();
+          assert.strictEqual(api.getBreakMode(), 'tab');
+          await waitFor(() => api.getWebviewReport().ready && api.getWebviewReport().cats > 0, 'the cats\' tab');
+          const second = await openAtTop('meowter-test-b.ts', 60, vscode.ViewColumn.Beside);
+          await waitFor(atRest, 'the cat sits in the editor beside the cats\' tab');
+          assert.strictEqual(cat().uri, second.document.uri.toString());
+          await api.pause();
+          await new Promise((r) => setTimeout(r, 400));
+          assert.strictEqual(cat().visible, true);
+        });
+      });
+
+      test('an ordinary break replaced by one with a visitor hides it, and the other way round brings it back, break still running', async () => {
+        const editor = await openAtTop('meowter-test-a.ts', 60);
+        await withGutterCat(undefined, async () => {
+          await waitFor(atRest, 'cat at rest');
+          api.forceVisitor(false);
+          await api.startBreakNow();
+          const first = api.getState().breakId;
+          await new Promise((r) => setTimeout(r, 500));
+          assert.strictEqual(cat().visible, true, 'ordinary break: it stays');
+          // the next break, from another window, brings the visitor
+          api.forceVisitor(true);
+          writeBreak(first + 1);
+          await waitFor(() => api.getState().breakId === first + 1 && api.isVisitorBreak(), 'the break with the visitor', 8000);
+          await waitFor(() => !cat().visible, 'the cat is gone');
+          await assertGone('ordinary -> visitor');
+          await waitFor(() => api.getOverlayState().editors.some((e) => e.visitors === 1), 'the visitor is shown');
+          // and the one after brings the cats again, the break never having ended in this window
+          api.forceVisitor(false);
+          writeBreak(first + 2);
+          await waitFor(() => api.getState().breakId === first + 2 && !api.isVisitorBreak(), 'the next ordinary break', 8000);
+          await waitFor(atRest, 'the cat is back while the break goes on');
+          assert.strictEqual(api.getState().breakActive, true);
+          assert.strictEqual(cat().uri, editor.document.uri.toString());
+          await waitFor(settled, 'with its scheduler running');
+          assert.ok(api.getOverlayState().editors.some((e) => e.cats > 0 && e.visitors === 0), 'the cats are shown');
+          await api.pause();
+          await new Promise((r) => setTimeout(r, 400));
+          assert.strictEqual(cat().visible, true);
+          assert.strictEqual(cat().typesCreated - cat().typesDisposed, 1);
+        });
+      });
+
+      test('only the break with the visitor hides it: the next ordinary break after a pause finds it in place', async () => {
+        await openAtTop('meowter-test-a.ts', 60);
+        await withGutterCat(undefined, async () => {
+          await waitFor(atRest, 'cat at rest');
+          api.forceVisitor(true);
+          await api.startBreakNow();
+          await waitFor(() => !cat().visible, 'gone');
+          await api.pause();
+          await waitFor(atRest, 'back');
+          api.forceVisitor(false);
+          await api.startBreakNow();
+          await new Promise((r) => setTimeout(r, 600));
+          assert.strictEqual(cat().visible, true, 'ordinary break: it stays');
+          await api.pause();
+          await new Promise((r) => setTimeout(r, 300));
+          assert.strictEqual(cat().visible, true);
+        });
+      });
+
+      test('with the setting off it stays off through and after a break with a visitor', async () => {
+        await openAtTop('meowter-test-a.ts', 60);
+        const before = cat().typesCreated;
+        api.forceVisitor(true);
+        await api.startBreakNow();
+        await new Promise((r) => setTimeout(r, 400));
+        assert.strictEqual(cat().visible, false);
+        assert.strictEqual(cat().typesCreated, before, 'it never built anything');
+        await api.pause();
+        await new Promise((r) => setTimeout(r, 400));
+        assert.strictEqual(cat().visible, false);
+        assert.strictEqual(cat().typesCreated, before);
+        assert.strictEqual(cat().timers, 0);
+      });
+    });
+
     test('changing the coat changes the picture, live, on the same line and pose', async () => {
       await openAtTop('meowter-test-a.ts', 60);
       await withGutterCat('orange', async () => {

@@ -385,4 +385,85 @@ describe('gutter cat in the editor (fake editor, hand-moved clock)', () => {
       assert.notStrictEqual(state().line, line);
     });
   });
+
+  describe('switched off for a while (a break with a visitor) and on again', () => {
+    const quiet = (editor: FakeEditor, what: string): void => {
+      assert.strictEqual(state().visible, false, `${what}: not shown`);
+      assert.deepStrictEqual(editor.catLines, [], `${what}: nothing drawn`);
+      assert.strictEqual(state().typesCreated, state().typesDisposed, `${what}: no decoration type left`);
+      assert.strictEqual(state().timers, 0, `${what}: no timer of its own`);
+      assert.strictEqual(clock.timers, 0, `${what}: no timer at all`);
+    };
+
+    it('stops cleanly at rest and comes back resting, with the scheduler running', () => {
+      const editor = start(100, 0, 40);
+      clock.advance(1000);
+      cat.configure({ enabled: false, coat: 'orange' });
+      quiet(editor, 'off');
+      clock.advance(60_000);
+      quiet(editor, 'a minute later');
+      cat.configure({ enabled: true, coat: 'orange' });
+      assertSettled(editor, 'on again');
+    });
+
+    it('stops cleanly in the middle of a burst and of a hop', () => {
+      const editor = start(100, 0, 40);
+      clock.advance(500);
+      assert.strictEqual(cat.playBurst('groom'), true);
+      clock.advance(100);
+      cat.configure({ enabled: false, coat: 'orange' });
+      quiet(editor, 'after a burst');
+      cat.configure({ enabled: true, coat: 'orange' });
+      clock.advance(500);
+      assert.strictEqual(cat.playBurst('hop'), true);
+      clock.advance(OUT_MS - 50);
+      cat.configure({ enabled: false, coat: 'orange' });
+      quiet(editor, 'after a hop');
+      clock.advance(60_000);
+      quiet(editor, 'and later');
+    });
+
+    it('does not show early when only the coat changes meanwhile, and comes back in the new coat', () => {
+      const editor = start(100, 0, 40);
+      clock.advance(1000);
+      cat.configure({ enabled: false, coat: 'orange' });
+      cat.configure({ enabled: false, coat: 'siamese' });
+      cat.configure({ enabled: false, coat: 'black' });
+      quiet(editor, 'coats changed while off');
+      assert.strictEqual(state().coat, 'black');
+      cat.configure({ enabled: true, coat: 'black' });
+      assertSettled(editor, 'on again');
+      assert.strictEqual(state().coat, 'black');
+    });
+
+    it('stays away while the editor changes, and sits in the active editor when it returns', () => {
+      const first = start(100, 0, 40);
+      clock.advance(1000);
+      cat.configure({ enabled: false, coat: 'orange' });
+      const second = new FakeEditor(80, 'file:///b.ts');
+      second.show(0, 30);
+      active = second;
+      fake.fire('active');
+      scroll(second, 10, 40);
+      clock.advance(SETTLE_MS * 3);
+      quiet(first, 'first');
+      quiet(second, 'second');
+      cat.configure({ enabled: true, coat: 'orange' });
+      assertSettled(second, 'in the editor that is active now');
+      assert.deepStrictEqual(first.catLines, []);
+    });
+
+    it('can be hidden and shown again many times without leaking a type or a timer', () => {
+      const editor = start(100, 0, 40);
+      for (let i = 0; i < 20; i++) {
+        clock.advance(300);
+        cat.configure({ enabled: false, coat: 'orange' });
+        quiet(editor, `off ${i}`);
+        cat.configure({ enabled: true, coat: 'orange' });
+        clock.advance(2000);
+        assert.strictEqual(editor.catLines.length, 1, `on ${i}`);
+      }
+      assert.ok(state().typesCreated - state().typesDisposed <= 2, 'only the pictures in use are alive');
+    });
+  });
 });

@@ -25,10 +25,19 @@ export function parseGutterCat(value: unknown): boolean {
 
 /**
  * Whether the cursor cat is drawn: the setting is on and no break is running (the big cats are out, so the small
- * one steps aside, and comes back when the break ends). The gutter cat does not use this: it stays during a break.
+ * one steps aside, and comes back when the break ends). The gutter cat does not use this: it stays during a break,
+ * except one that brings a visitor (see gutterCatVisible).
  */
 export function companionVisible(enabled: boolean, breakActive: boolean): boolean {
   return enabled && !breakActive;
+}
+
+/**
+ * Whether the gutter cat is drawn: the setting is on, and it is not a break that brings a visitor in place of the
+ * cats (in an ordinary break it stays). `visitor` is the very decision the break's surfaces were opened with.
+ */
+export function gutterCatVisible(enabled: boolean, breakActive: boolean, visitor: boolean): boolean {
+  return enabled && !(breakActive && visitor);
 }
 
 /** CSS variables that paint a sprite in the companion coat (put them on an ancestor of the sprite's paths). */

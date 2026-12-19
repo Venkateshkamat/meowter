@@ -25,7 +25,7 @@ import {
 } from './gutterCatPlan';
 
 export interface GutterCatConfig {
-  /** The `meowter.gutterCat` setting. */
+  /** The `meowter.gutterCat` setting (false while a break with a visitor is showing). */
   enabled: boolean;
   /** The `meowter.companionCoat` setting. */
   coat: string;
@@ -89,7 +89,8 @@ function breakpointLines(doc: vscode.TextDocument): Set<number> {
  * breakpoint (which share the margin) and not the cursor line (where the lightbulb of the quick fixes appears).
  *
  * It does not step aside during a break: the margin is not under the big cats' area, and a cat that stays is the point
- * of a companion.
+ * of a companion. (The one break it does leave is a break that brings a visitor in place of the cats: the owner then
+ * configures it as disabled, which stops it as cleanly as the setting does, and enables it again when the break ends.)
  */
 export class GutterCat implements vscode.Disposable {
   private config: GutterCatConfig = { enabled: false, coat: 'orange' };

@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { coatVars, frameGrid, frameNames, isCell } from '../../catArt';
 import { COATS } from '../../catArt';
-import { companionCoatVars, parseGutterCat } from '../../companion';
+import { companionCoatVars, companionVisible, gutterCatVisible, parseGutterCat } from '../../companion';
 import { SCENE_TICK_HZ } from '../../catArt';
 import { spriteBounds, TICK_MS } from '../../cursorCatLayout';
 import {
@@ -100,6 +100,28 @@ describe('gutter cat setting', () => {
       props['meowter.companionCoat'].description,
       'Coat of the small cats that keep you company (the cursor cat and the gutter cat).'
     );
+  });
+});
+
+describe('gutter cat visibility', () => {
+  it('stays in an ordinary break and goes only for a break with a visitor', () => {
+    assert.strictEqual(gutterCatVisible(true, false, false), true, 'no break');
+    assert.strictEqual(gutterCatVisible(true, true, false), true, 'an ordinary break: it stays');
+    assert.strictEqual(gutterCatVisible(true, true, true), false, 'a break with a visitor: it is gone');
+    assert.strictEqual(gutterCatVisible(true, false, true), true, 'a visitor left over from a break that is over does not hide it');
+  });
+
+  it('is never shown when the setting is off', () => {
+    for (const breakActive of [false, true]) {
+      for (const visitor of [false, true]) {
+        assert.strictEqual(gutterCatVisible(false, breakActive, visitor), false, `${breakActive}/${visitor}`);
+      }
+    }
+  });
+
+  it('leaves the cursor cat alone (it steps aside in every break)', () => {
+    assert.strictEqual(companionVisible(true, true), false);
+    assert.strictEqual(companionVisible(true, false), true);
   });
 });
 

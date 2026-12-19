@@ -3,7 +3,7 @@ import { ActivityTracker } from './activity';
 import { BreakPanel, WebviewReport } from './breakPanel';
 import { CatOverlay, OverlayState } from './catOverlay';
 import { CatStyle, enabledStyles } from './catStyles';
-import { normalizeCompanionCoat, parseCursorCat, parseGutterCat } from './companion';
+import { gutterCatVisible, normalizeCompanionCoat, parseCursorCat, parseGutterCat } from './companion';
 import { CursorCat, CursorCatState } from './cursorCat';
 import { GutterCat, GutterCatState } from './gutterCat';
 import { BurstKind } from './gutterCatPlan';
@@ -165,8 +165,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<Meowte
   /** The small cat follows the settings and steps aside while a break is showing. */
   const updateCompanions = (): void => {
     cursorCat.configure({ enabled: settings.cursorCat, coat: settings.companionCoat, breakActive: core.view.breakActive });
-    // The gutter cat stays during a break: it follows the settings only.
-    gutterCat.configure({ enabled: settings.gutterCat, coat: settings.companionCoat });
+    // The gutter cat stays during a break, unless that break brings the visitor: then it is gone until the break ends.
+    gutterCat.configure({
+      enabled: gutterCatVisible(settings.gutterCat, core.view.breakActive, breakVisitor),
+      coat: settings.companionCoat
+    });
   };
   let notifier: Notifier = vscodeNotifier;
   let breakMode: 'overlay' | 'tab' | undefined;
@@ -236,10 +239,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<Meowte
     const state = core.view;
     reconciledKey = stateKey(state);
     updateStatusBar(state);
+    // What this break brings is decided before the companions are looked at: the gutter cat follows it.
+    breakVisitor = state.breakActive && (visitorOverride ?? chooseVisitor(state.breakId));
     updateCompanions();
     if (state.breakActive) {
       showNotice(state.breakId);
-      breakVisitor = visitorOverride ?? chooseVisitor(state.breakId);
       if (!breakMode) {
         // Cats over the visible editors, or the cat tab when none is visible.
         breakMode = CatOverlay.candidates().length > 0 ? 'overlay' : 'tab';
@@ -263,7 +267,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<Meowte
       }
     } else {
       breakMode = undefined;
-      breakVisitor = false;
       // Break ids can start over (the file was deleted): the next break must be announced even with an id seen before.
       noticedBreakId = undefined;
       overlay.stop();
