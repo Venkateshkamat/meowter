@@ -2,6 +2,21 @@
 
 All notable changes to Meowter are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0] - 2026-12-21
+
+### Added
+
+- **Cursor cat.** A small cat sits at the end of the line your text cursor is on and hops to the new line when you move. It hides during breaks. Turn it on with `meowter.cursorCat` (off by default).
+- **Gutter cat.** A small cat sits in the margin beside the line numbers of the active editor. It rests as a still picture and every 14 to 26 seconds plays for a few seconds: it grooms, stretches, dozes or hops to another visible line. It keeps off lines with a breakpoint and the cursor line, and stays during breaks. Turn it on with `meowter.gutterCat` (off by default).
+- `meowter.companionCoat` picks the coat of the cursor cat and the gutter cat (orange by default).
+- Wandering cats now and then stop, sit facing you, turn lucky gold and beckon three times like a lucky cat, then go back to their own coat and walk on.
+- A "Feedback and contributing" section in the README asks for issues and pull requests.
+
+### Fixed
+
+- The sleeping cat now lies as a loaf. Its tail no longer looks like an arm.
+- A wandering cat's hop no longer carries it against the edge of the editor.
+
 ## [1.0.3] - 2026-11-06
 
 ### Changed
